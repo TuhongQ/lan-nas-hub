@@ -1,0 +1,9 @@
+fastapi>=0.115.0
+uvicorn>=0.32.0
+httpx>=0.28.0
+python-multipart>=0.0.17
+aiofiles>=24.1.0
+cryptography>=44.0.0
+smbprotocol>=1.15.0
+mcp>=2.0.0
+pytest>=8.3.0

@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LAN NAS Hub · 局域网存储与 AI 文件中枢</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- PIN Lock Overlay -->
+  <div id="pin-lock-screen" class="pin-overlay hidden">
+    <div class="pin-card">
+      <div class="pin-logo">NAS</div>
+      <h2>LAN NAS Hub 已锁定</h2>
+      <p class="muted">请输入访问 PIN 码以继续</p>
+      <form id="pin-login-form">
+        <input id="pin-login-input" type="password" inputmode="numeric" placeholder="输入 PIN 码" autocomplete="current-password" required />
+        <button type="submit" class="btn btn-primary btn-full">解锁进入</button>
+      </form>
+      <p id="pin-login-error" class="error-text"></p>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Sidebar (Desktop) -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge">NAS</div>
+        <div class="brand-text">
+          <div class="brand-title">LAN NAS Hub</div>
+          <div class="brand-sub">fnOS &amp; AI 文件中枢</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="desktop-nav">
+        <button class="nav-item active" data-view="dashboard">
+          <span class="nav-icon">📊</span><span>总览监控</span>
+        </button>
+        <button class="nav-item" data-view="files">
+          <span class="nav-icon">📁</span><span>统一文件管理</span>
+        </button>
+        <button class="nav-item" data-view="workspace">
+          <span class="nav-icon">🗂️</span><span>分布式工作区</span>
+        </button>
+        <button class="nav-item" data-view="tv">
+          <span class="nav-icon">📺</span><span>电视 / 媒体</span>
+        </button>
+        <button class="nav-item" data-view="ai">
+          <span class="nav-icon">🤖</span><span>AI / MCP 中心</span>
+        </button>
+        <button class="nav-item" data-view="memory">
+          <span class="nav-icon">🧠</span><span>统一记忆</span>
+        </button>
+        <button class="nav-item" data-view="sync">
+          <span class="nav-icon">🔄</span><span>备份与同步</span>
+        </button>
+        <button class="nav-item" data-view="nodes">
+          <span class="nav-icon">🖥️</span><span>设备与发现</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="mcp-pill" id="sidebar-mcp-pill" title="点击前往 AI / MCP 配置">
+          <span class="dot dot-green"></span>
+          <span>MCP 服务就绪</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-area">
+      <header class="topbar">
+        <form class="global-search" id="global-search-form">
+          <span class="search-icon">🔍</span>
+          <input id="global-search-input" type="search" placeholder="跨设备搜索全网 NAS 文件（回车搜索）..." />
+        </form>
+        <div class="topbar-actions">
+          <button class="btn btn-ghost btn-sm" id="btn-lan-info" title="局域网访问地址">🌐 局域网访问</button>
+          <button class="btn btn-ghost btn-sm" id="btn-pin-settings" title="Web 访问锁">🔒 访问锁</button>
+          <button class="btn btn-ghost btn-sm" id="btn-theme-toggle" title="切换深浅主题">🌓</button>
+        </div>
+      </header>
+
+      <main class="view-container" id="view-container"></main>
+    </div>
+  </div>
+
+  <!-- Bottom Nav (Mobile) -->
+  <nav class="mobile-nav" id="mobile-nav">
+    <button class="mobile-nav-item active" data-view="dashboard"><span>📊</span><small>总览</small></button>
+    <button class="mobile-nav-item" data-view="files"><span>📁</span><small>文件</small></button>
+    <button class="mobile-nav-item" data-view="workspace"><span>🗂️</span><small>工作区</small></button>
+    <button class="mobile-nav-item" data-view="tv"><span>📺</span><small>电视</small></button>
+    <button class="mobile-nav-item" data-view="ai"><span>🤖</span><small>AI</small></button>
+    <button class="mobile-nav-item" data-view="memory"><span>🧠</span><small>记忆</small></button>
+    <button class="mobile-nav-item" data-view="sync"><span>🔄</span><small>同步</small></button>
+    <button class="mobile-nav-item" data-view="nodes"><span>🖥️</span><small>设备</small></button>
+  </nav>
+
+  <!-- Generic Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-box" id="modal-box">
+      <div class="modal-header">
+        <h3 id="modal-title">标题</h3>
+        <button class="btn-icon" id="modal-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

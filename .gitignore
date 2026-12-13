@@ -1,0 +1,17 @@
+.venv/
+venv/
+data/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+.secret.key
+*.bak
+bridge/bridge_auth.json
+bridge/bridge.log
+.DS_Store
+Thumbs.db

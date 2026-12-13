@@ -1,0 +1,20 @@
+services:
+  lan-nas-hub:
+    build: .
+    container_name: lan-nas-hub
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+      - NAS_HUB_HOST=0.0.0.0
+      - NAS_HUB_PORT=8765
+      - NAS_HUB_DATA_DIR=/app/data
+      - NAS_HUB_MOUNT_ROOT=/mnt/fnos
+      # 可选：固定 MCP Bearer Token；不填则首次启动自动生成并保存在 data/nas_hub.db
+      # - NAS_HUB_API_TOKEN=your-secret-token
+    volumes:
+      - ./data:/app/data
+      # 将飞牛 fnOS 存储卷挂载进容器供 Web 与 AI 管理（可按需修改为实际目录如 /vol1/1000）
+      - /vol1:/mnt/fnos/vol1
+      # 如有第二块存储池或外部共享，可继续取消注释添加：
+      # - /vol2:/mnt/fnos/vol2
