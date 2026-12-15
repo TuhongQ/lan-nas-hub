@@ -406,42 +406,82 @@ def _hash_smb_file_sync(unc_path: str, kw: dict[str, Any], max_bytes: Optional[i
     return h.hexdigest()
 
 
+def aggregate_smb_volumes(vol_stats: list[tuple[int, int, int]]) -> dict[str, int]:
+    """Deduplicate and sum SMB volume stats across shares on the same host.
+
+    Each item in ``vol_stats`` is ``(total_size, actual_available_size, caller_available_size)``.
+    Background writes on a NAS during a multi-share scan can shift ``actual_available_size``
+    by KB/MB between shares backed by the same physical pool, so shares with matching
+    ``total_size`` and free space within max(512 MiB, 1% of volume size) are treated as
+    the same underlying volume.
+    """
+    seen_vols: list[tuple[int, int]] = []
+    total_sum = 0
+    used_sum = 0
+    free_sum = 0
+
+    for total_size, actual_avail, caller_avail in vol_stats:
+        t = int(total_size)
+        avail = int(actual_avail)
+        caller_free = int(caller_avail)
+        if t <= 0:
+            continue
+        tolerance = max(512 * 1024 * 1024, int(t * 0.01))
+        if any(st_t == t and abs(avail - st_avail) <= tolerance for st_t, st_avail in seen_vols):
+            continue
+        seen_vols.append((t, avail))
+        total_sum += t
+        used_sum += max(0, t - avail)
+        free_sum += caller_free
+
+    return {"total": total_sum, "used": used_sum, "free": free_sum}
+
+
 async def get_disk_usage(node: dict[str, Any]) -> dict[str, int]:
     kw = _smb_kwargs(node)
+    host = _smb_host(node)
+    port = int(node.get("port") or 445)
 
     def _stat_volume() -> dict[str, int]:
         _ensure_session(node)
         if _has_root_share(node):
             root = _smb_root_unc(node)
-            st = smbclient.stat_volume(root, **kw)
-            total = int(st.total_size)
-            free = int(st.caller_available_size)
-            used = max(0, total - int(st.actual_available_size))
-            return {"total": total, "used": used, "free": free}
+            last_exc: Optional[Exception] = None
+            for attempt in range(2):
+                try:
+                    st = smbclient.stat_volume(root, **kw)
+                    total = int(st.total_size)
+                    free = int(st.caller_available_size)
+                    used = max(0, total - int(st.actual_available_size))
+                    return {"total": total, "used": used, "free": free}
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt == 0:
+                        reset_host_session(host, port)
+                        _ensure_session(node)
+            assert last_exc is not None
+            raise last_exc
 
         # Server-root mode: aggregate deduplicated volumes across visible shares
-        host = _smb_host(node)
         shares = _list_shares_sync(node)
-        seen_vols: set[tuple[int, int]] = set()
-        total_sum = 0
-        used_sum = 0
-        free_sum = 0
+        vol_stats: list[tuple[int, int, int]] = []
         for sh in shares:
-            try:
-                st = smbclient.stat_volume(f"\\\\{host}\\{sh['name']}", **kw)
-                key = (int(st.total_size), int(st.actual_available_size))
-                if key in seen_vols:
-                    continue
-                seen_vols.add(key)
-                t = int(st.total_size)
-                f = int(st.caller_available_size)
-                u = max(0, t - int(st.actual_available_size))
-                total_sum += t
-                used_sum += u
-                free_sum += f
-            except Exception:
-                continue
-        return {"total": total_sum, "used": used_sum, "free": free_sum}
+            unc = f"\\\\{host}\\{sh['name']}"
+            for attempt in range(2):
+                try:
+                    st = smbclient.stat_volume(unc, **kw)
+                    vol_stats.append(
+                        (int(st.total_size), int(st.actual_available_size), int(st.caller_available_size))
+                    )
+                    break
+                except Exception:
+                    if attempt == 0:
+                        try:
+                            reset_host_session(host, port)
+                            _ensure_session(node)
+                        except Exception:
+                            break
+        return aggregate_smb_volumes(vol_stats)
 
     return await asyncio.to_thread(_stat_volume)
 

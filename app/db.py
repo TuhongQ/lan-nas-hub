@@ -426,6 +426,15 @@ def update_node_status(
 ) -> None:
     now = utc_now_iso()
     with get_conn() as conn:
+        if status == "online" and total_bytes is None:
+            prev = conn.execute(
+                "SELECT total_bytes, used_bytes, free_bytes FROM nodes WHERE id = ?",
+                (node_id,),
+            ).fetchone()
+            if prev is not None and prev["total_bytes"] is not None:
+                total_bytes = prev["total_bytes"]
+                used_bytes = prev["used_bytes"]
+                free_bytes = prev["free_bytes"]
         conn.execute(
             """
             UPDATE nodes SET

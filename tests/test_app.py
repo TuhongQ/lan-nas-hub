@@ -492,3 +492,90 @@ def test_smb_root_mode_and_share_parser(isolated_env, monkeypatch: pytest.Monkey
     created = res.json()["node"]
     assert created["nas_brand"] == "xiaomi"
     assert created["share_or_path"] == ""
+
+
+def test_smb_volume_deduplication_with_live_writes():
+    vol_a_total = 3_836_418_179_072  # ~3.49 TiB Synology volume
+    vol_b_total = 700_000_000_000    # ~0.64 TiB second volume
+    base_avail = 1_668_000_000_000
+
+    # 1. Five shares backed by the same physical pool where active writes shift free bytes
+    res_same = storage_smb.aggregate_smb_volumes(
+        [
+            (vol_a_total, base_avail, base_avail),
+            (vol_a_total, base_avail - 4096, base_avail - 4096),
+            (vol_a_total, base_avail - 2 * 1024 * 1024, base_avail - 2 * 1024 * 1024),
+            (vol_a_total, base_avail - 120 * 1024 * 1024, base_avail - 120 * 1024 * 1024),
+            (vol_a_total, base_avail + 8 * 1024 * 1024, base_avail + 8 * 1024 * 1024),
+        ]
+    )
+    assert res_same["total"] == vol_a_total
+    assert res_same["used"] == vol_a_total - base_avail
+    assert res_same["free"] == base_avail
+
+    # 2. Two distinct same-sized physical volumes with substantially different free space -> summed 2x
+    res_two_same = storage_smb.aggregate_smb_volumes(
+        [
+            (vol_a_total, 1_500_000_000_000, 1_500_000_000_000),
+            (vol_a_total, 3_100_000_000_000, 3_100_000_000_000),
+        ]
+    )
+    assert res_two_same["total"] == 2 * vol_a_total
+
+    # 3. Mixed distinct volumes
+    res_mixed = storage_smb.aggregate_smb_volumes(
+        [
+            (vol_a_total, base_avail, base_avail),
+            (vol_b_total, 500_000_000_000, 500_000_000_000),
+        ]
+    )
+    assert res_mixed["total"] == vol_a_total + vol_b_total
+
+
+def test_update_node_status_preserves_capacity_on_online_stat_miss(isolated_env):
+    node = db.create_node(
+        {
+            "name": "蒲公英测试",
+            "protocol": "smb",
+            "host": "192.168.1.100",
+            "share_or_path": "vol1",
+        }
+    )
+    db.update_node_status(
+        node_id=node["id"],
+        status="online",
+        latency_ms=4.2,
+        total_bytes=256_000_000_000,
+        used_bytes=1_000_000_000,
+        free_bytes=255_000_000_000,
+    )
+
+    # Online probe with transient stat_volume miss (None) preserves last known capacity
+    db.update_node_status(
+        node_id=node["id"],
+        status="online",
+        latency_ms=5.1,
+        total_bytes=None,
+        used_bytes=None,
+        free_bytes=None,
+    )
+    after_online = db.get_node(node["id"])
+    assert after_online is not None
+    assert after_online["total_bytes"] == 256_000_000_000
+    assert after_online["used_bytes"] == 1_000_000_000
+    assert after_online["free_bytes"] == 255_000_000_000
+
+    # Genuinely offline clears capacity and records error as before
+    db.update_node_status(
+        node_id=node["id"],
+        status="offline",
+        latency_ms=None,
+        total_bytes=None,
+        used_bytes=None,
+        free_bytes=None,
+        last_error="连接超时",
+    )
+    after_offline = db.get_node(node["id"])
+    assert after_offline is not None
+    assert after_offline["total_bytes"] is None
+    assert after_offline["last_error"] == "连接超时"
