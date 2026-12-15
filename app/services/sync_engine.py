@@ -13,7 +13,7 @@ from typing import Any, Optional
 
 from app import config, db
 from app.security import normalize_rel_path, safe_join_root
-from app.services import storage
+from app.services import snapshot, storage
 
 _running_jobs: dict[str, dict[str, Any]] = {}
 
@@ -361,6 +361,9 @@ async def scheduler_loop() -> None:
                         start_sync_job(job["id"], dry_run=False)
                     except Exception:
                         pass
+            snap_cfg = snapshot.get_snapshot_config()
+            if snapshot.is_snapshot_due(snap_cfg, now_utc, now_local):
+                asyncio.create_task(snapshot.run_scheduled_snapshot())
         except asyncio.CancelledError:
             raise
         except Exception:

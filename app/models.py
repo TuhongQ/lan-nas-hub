@@ -209,3 +209,26 @@ class WorkspaceSyncFileRequest(BaseModel):
     source_member_id: str = Field(..., min_length=1)
     target_member_id: str = Field(..., min_length=1)
     allow_overwrite: bool = False
+
+
+class SnapshotConfigUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    target_node_id: Optional[str] = None
+    target_path: Optional[str] = None
+    schedule_type: Optional[ScheduleType] = None
+    schedule_value: Optional[str] = None
+    keep_count: Optional[int] = Field(default=None, ge=1, le=365)
+    include_secret_key: Optional[bool] = None
+
+
+class SnapshotPushRequest(BaseModel):
+    target_node_id: Optional[str] = None
+    target_path: Optional[str] = None
+    keep_count: Optional[int] = Field(default=None, ge=1, le=365)
+    include_secret_key: Optional[bool] = None
+
+
+class SnapshotRestoreRemoteRequest(BaseModel):
+    node_id: str = Field(..., min_length=1)
+    path: str = Field(..., min_length=1)
+    restore_secret_key: bool = True

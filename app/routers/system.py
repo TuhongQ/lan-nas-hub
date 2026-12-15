@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import platform
@@ -11,12 +12,19 @@ import socket
 import time
 from typing import Optional
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Cookie, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import PlainTextResponse
 
 from app import config, db, security
-from app.models import DiscoveryScanRequest, PinLoginRequest, PinSetupRequest
-from app.services import discovery, storage
+from app.models import (
+    DiscoveryScanRequest,
+    PinLoginRequest,
+    PinSetupRequest,
+    SnapshotConfigUpdate,
+    SnapshotPushRequest,
+    SnapshotRestoreRemoteRequest,
+)
+from app.services import discovery, snapshot, storage
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -470,3 +478,100 @@ async def scan_lan_devices(body: DiscoveryScanRequest) -> dict:
         return await discovery.scan_lan(subnet_prefix=body.subnet_prefix)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/system/snapshot/config", dependencies=[Depends(security.require_web_auth)])
+async def get_snapshot_config_endpoint() -> dict:
+    cfg = snapshot.get_snapshot_config()
+    db_size = config.DB_PATH.stat().st_size if config.DB_PATH.exists() else 0
+    key_exists = config.KEY_PATH.exists()
+    remote_snapshots: list[dict] = []
+    remote_error = ""
+    if cfg.get("target_node_id"):
+        try:
+            remote_snapshots = await snapshot.list_remote_snapshots()
+        except Exception as exc:
+            remote_error = str(exc)
+    return {
+        "config": cfg,
+        "db_size_bytes": db_size,
+        "key_exists": key_exists,
+        "remote_snapshots": remote_snapshots,
+        "remote_error": remote_error,
+    }
+
+
+@router.put("/system/snapshot/config", dependencies=[Depends(security.require_web_auth)])
+async def update_snapshot_config_endpoint(body: SnapshotConfigUpdate) -> dict:
+    try:
+        cfg = snapshot.save_snapshot_config(body.model_dump(exclude_unset=True))
+        return {"config": cfg}
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/system/snapshot/download", dependencies=[Depends(security.require_web_auth)])
+async def download_snapshot_endpoint(include_secret_key: bool = True) -> Response:
+    try:
+        zip_bytes, filename, _ = await asyncio.to_thread(
+            snapshot.build_snapshot_zip, include_secret_key=include_secret_key
+        )
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"生成快照失败: {exc}")
+
+
+@router.post("/system/snapshot/push", dependencies=[Depends(security.require_web_auth)])
+async def push_snapshot_endpoint(body: Optional[SnapshotPushRequest] = None) -> dict:
+    try:
+        return await snapshot.push_snapshot_to_node(
+            node_id=body.target_node_id if body else None,
+            target_path=body.target_path if body else None,
+            keep_count=body.keep_count if body else None,
+            include_secret_key=body.include_secret_key if body else None,
+            trigger="manual",
+        )
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"异机备份失败: {exc}")
+
+
+@router.post("/system/snapshot/restore", dependencies=[Depends(security.require_web_auth)])
+async def restore_snapshot_upload_endpoint(
+    file: UploadFile = File(...),
+    restore_secret_key: bool = Form(True),
+) -> dict:
+    zip_bytes = await file.read()
+    if len(zip_bytes) > snapshot.MAX_SNAPSHOT_BYTES:
+        raise HTTPException(status_code=413, detail="快照文件超过 512 MB 上限")
+    try:
+        return await asyncio.to_thread(
+            snapshot.restore_snapshot_zip,
+            zip_bytes,
+            restore_secret_key=restore_secret_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"恢复快照失败: {exc}")
+
+
+@router.post("/system/snapshot/restore-remote", dependencies=[Depends(security.require_web_auth)])
+async def restore_snapshot_remote_endpoint(body: SnapshotRestoreRemoteRequest) -> dict:
+    try:
+        return await snapshot.restore_from_remote_snapshot(
+            body.node_id,
+            body.path,
+            restore_secret_key=body.restore_secret_key,
+        )
+    except (ValueError, KeyError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"从远程快照恢复失败: {exc}")
