@@ -244,8 +244,12 @@ async function openMountCommandsModal(nodeId) {
 }
 
 export async function renderNodes(container, ctx) {
-  const nodesRes = await api("/api/nodes");
+  const [nodesRes, devMapRes] = await Promise.all([
+    api("/api/nodes"),
+    api("/api/nodes/device-map").catch(() => ({ devices: {} })),
+  ]);
   const nodes = nodesRes.nodes || [];
+  const devEntries = Object.entries(devMapRes?.devices || {});
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
   const reload = () => renderNodes(container, ctx);
 
@@ -293,7 +297,38 @@ export async function renderNodes(container, ctx) {
       }
     </div>
 
-    <div class="card">
+        <div class="card" style="margin-bottom:16px;">
+      <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;">
+        <span>局域网动态设备 IP 映射 (${devEntries.length})</span>
+        <span class="muted" style="font-size:12px;font-weight:400;">iPad 自动上报 + 支持手工修改（MacBook SSH 实时读取此表）</span>
+      </div>
+      ${
+        devEntries.length === 0
+          ? `<div class="muted" style="padding:16px;text-align:center;">暂无动态设备映射记录。</div>`
+          : `<div class="table-wrap"><table>
+              <thead><tr><th>设备</th><th>IP 地址（可修改）</th><th>SSH 端口</th><th>快捷服务</th><th>最后更新</th><th>操作</th></tr></thead>
+              <tbody>
+                ${devEntries
+                  .map(([k, info]) => {
+                    const svcs = Object.entries(info.services || {})
+                      .map(([sk, su]) => `<a href="${esc(su)}" target="_blank" rel="noopener" class="badge badge-blue" style="text-decoration:none;margin-right:4px;">${esc(sk)}</a>`)
+                      .join("");
+                    return `<tr>
+                      <td><strong>${esc(k)}</strong><div class="muted" style="font-size:11px;">${esc(info.hostname || "")}</div></td>
+                      <td><input type="text" class="mono" data-dev-ip="${esc(k)}" value="${esc(info.ip || "")}" style="width:140px;padding:4px 8px;font-size:12px;" /></td>
+                      <td><input type="number" class="mono" data-dev-port="${esc(k)}" value="${esc(info.port || 22)}" style="width:72px;padding:4px 8px;font-size:12px;" /></td>
+                      <td>${svcs || `<span class="muted">-</span>`}</td>
+                      <td class="mono muted" style="font-size:12px;">${esc(info.updated_at || "-")}</td>
+                      <td><button class="btn btn-xs btn-primary" data-dev-save="${esc(k)}" data-dev-host="${esc(info.hostname || k)}">保存 IP</button></td>
+                    </tr>`;
+                  })
+                  .join("")}
+              </tbody>
+            </table></div>`
+      }
+    </div>
+
+<div class="card">
       <div class="card-title">
         <span>局域网 NAS 一键扫描发现</span>
         <div style="display:flex;gap:8px;align-items:center;">
@@ -403,6 +438,35 @@ export async function renderNodes(container, ctx) {
       btn.textContent = "📡 开始扫描";
     }
   };
+
+  container.querySelectorAll("[data-dev-save]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const key = btn.dataset.devSave;
+      const hostname = btn.dataset.devHost || key;
+      const ipInput = container.querySelector(`[data-dev-ip="${key}"]`);
+      const portInput = container.querySelector(`[data-dev-port="${key}"]`);
+      const ip = (ipInput?.value || "").trim();
+      const port = Number(portInput?.value || 22);
+      if (!ip) {
+        toast("请输入有效的 IP 地址", "error");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "保存中...";
+      try {
+        await api(`/api/nodes/device-map/${encodeURIComponent(key)}`, {
+          method: "PUT",
+          body: { ip, port, hostname },
+        });
+        toast(`已更新 ${key} IP 为 ${ip}`, "success");
+        reload();
+      } catch (err) {
+        toast(`保存失败: ${err.message}`, "error");
+        btn.disabled = false;
+        btn.textContent = "保存 IP";
+      }
+    });
+  });
 
   container.querySelector("#btn-lan-scan").addEventListener("click", runScan);
   if (ctx.params?.autoScan) {

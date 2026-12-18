@@ -10,7 +10,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
 from app import db, security
-from app.services import memory, storage, sync_engine, workspace_hub
+from app.services import ipad_control, memory, storage, sync_engine, workspace_hub
 
 mcp_server = MCPServer(
     name="lan-nas-hub",
@@ -548,7 +548,41 @@ async def workspace_diff(
     )
 
 
+
+@mcp_server.tool()
+async def ipad_status() -> dict[str, Any]:
+    """查询 M1 iPad Pro（PickatekiiPad）算力节点的实时 IP、电量/温度/健康度、磁盘空间与 4 大常驻服务状态。"""
+    return await ipad_control.ipad_status()
+
+
+@mcp_server.tool()
+async def ipad_set_ip(ip: str, port: int = 22) -> dict[str, Any]:
+    """手动更新飞牛 device-map.json 中记录的 iPad IP 与 SSH 端口（并同步刷新 4 个服务地址）。"""
+    return ipad_control.ipad_set_ip(ip=ip, port=port)
+
+
+@mcp_server.tool()
+async def ipad_exec(command: str, as_root: bool = False, timeout: int = 30) -> dict[str, Any]:
+    """通过飞牛专用免密 SSH 通道在 M1 iPad Pro 上远程执行 Shell 命令（自动读取 device-map.json 最新 IP，支持 ffmpeg/tmux/python3 等工具链）。"""
+    return await ipad_control.ipad_exec(command=command, as_root=as_root, timeout=timeout)
+
+
+@mcp_server.tool()
+async def ipad_service(service: str, action: str = "status", log_lines: int = 40) -> dict[str, Any]:
+    """管理 M1 iPad Pro 常驻服务（service: llama/whisper/picoclaw/health/chargelimiter；action: status/start/stop/restart/logs）。"""
+    return await ipad_control.ipad_service(service=service, action=action, log_lines=log_lines)
+
+
+@mcp_server.tool()
+async def ipad_chat(prompt: str, system: str = "", max_tokens: int = 512) -> dict[str, Any]:
+    """直接调用 M1 iPad Pro 本地免费的 Qwen3.5-9B Max（Metal GPU）生成回复。"""
+    return await ipad_control.ipad_chat(prompt=prompt, system=system, max_tokens=max_tokens)
+
+
 # Build the Streamable HTTP ASGI app once at import time so mcp_server.session_manager is initialized
+from app import publish_mcp
+publish_mcp.register(mcp_server, _check_and_audit_node, _audit_ok)
+
 mcp_http_app = mcp_server.streamable_http_app(
     streamable_http_path="/",
     stateless_http=True,

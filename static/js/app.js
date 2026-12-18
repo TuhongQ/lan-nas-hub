@@ -1,7 +1,7 @@
 import { api, setAuthHandler } from "/static/js/api.js";
 import { closeModal, copyText, esc, openModal, toast } from "/static/js/utils.js";
 import { renderDashboard } from "/static/js/views/dashboard.js";
-import { renderFiles } from "/static/js/views/files.js";
+import { renderFiles } from "/static/js/views/files.js?v=publish1";
 import { renderWorkspaceCenter } from "/static/js/views/workspace.js";
 import { renderTvCenter } from "/static/js/views/tv.js";
 import { renderAiCenter } from "/static/js/views/ai.js";
@@ -9,7 +9,9 @@ import { renderMemory } from "/static/js/views/memory.js";
 import { renderSync } from "/static/js/views/sync.js";
 import { renderNodes } from "/static/js/views/nodes.js";
 
+import {renderPublish} from "/static/js/views/publish.js";
 const views = {
+  publish: renderPublish,
   dashboard: renderDashboard,
   files: renderFiles,
   workspace: renderWorkspaceCenter,

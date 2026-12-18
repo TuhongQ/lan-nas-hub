@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.routing import Route
 
 from app import config, db
+from app.routers import publish
 from app.mcp_server import McpBearerAuthApp, mcp_http_app, mcp_server
 from app.routers import files, memory, nodes, sync, system, webdav_gateway, workspace
 from app.services import discovery, monitor, sync_engine
@@ -19,6 +20,7 @@ from app.services import discovery, monitor, sync_engine
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init_db()
+    await publish.recover()
     db.auto_register_fnos_volumes()
 
     monitor_task = asyncio.create_task(monitor.monitor_loop())
@@ -45,6 +47,7 @@ app = FastAPI(
 app.include_router(system.router)
 app.include_router(nodes.router)
 app.include_router(files.router)
+app.include_router(publish.router)
 app.include_router(sync.router)
 app.include_router(memory.router)
 app.include_router(workspace.router)

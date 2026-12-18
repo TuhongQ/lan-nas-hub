@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     rsync \
     iproute2 \
     smbclient \
+    openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .

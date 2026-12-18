@@ -366,7 +366,7 @@ export async function renderFiles(container, ctx) {
     </div>
 
     <div class="card dropzone" id="file-dropzone">
-      <div class="file-toolbar">
+      <button id="publish-picked" class="btn btn-sm" hidden>发布所选视频</button><div class="file-toolbar">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <select id="files-node-select">
             ${nodes.map((n) => `<option value="${esc(n.id)}" ${n.id === fileState.nodeId ? "selected" : ""}>${esc(n.name)}</option>`).join("")}
@@ -437,6 +437,7 @@ export async function renderFiles(container, ctx) {
                             ? ""
                             : `<a class="btn btn-xs" href="/api/files/${encodeURIComponent(nid)}/download?path=${encodeURIComponent(it.path)}">下载</a> `
                         }
+                        ${!it.is_dir && /[.](mp4|mov|m4v|avi|webm|mkv)$/i.test(it.name) ? `<label><input type="checkbox" data-video="${esc(it.path)}" data-node="${esc(nid)}"> 发布</label> ` : ""}
                         <button class="btn btn-xs" data-rename="${esc(it.path)}" data-name="${esc(it.name)}" data-node="${esc(nid)}">重命名</button>
                         <button class="btn btn-xs" data-transfer="${esc(it.path)}" data-node="${esc(nid)}">复制/移动</button>
                         <button class="btn btn-xs btn-danger" data-delete="${esc(it.path)}" data-name="${esc(it.name)}" data-node="${esc(nid)}">删除</button>
@@ -450,6 +451,13 @@ export async function renderFiles(container, ctx) {
     </div>
   `;
 
+  const pick=container.querySelector('#publish-picked');
+  const chosen=()=>Array.from(container.querySelectorAll('[data-video]:checked'));
+  container.querySelectorAll('[data-video]').forEach(el=>el.onchange=()=>{
+    pick.hidden=!chosen().length;
+    pick.textContent='发布所选视频 ('+chosen().length+')';
+  });
+  pick.onclick=()=>ctx.navigate('publish',{files:chosen().map(el=>({path:el.dataset.video,node_id:el.dataset.node}))});
   const byPath = new Map(filtered.map((i) => [`${i.node_id || fileState.nodeId}::${i.path}`, i]));
 
   container.querySelector("#files-node-select").addEventListener("change", (e) => {

@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import asyncio
 
+import ipaddress
+import json
+import time
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException
+from app import config as app_config
 
 from app import db, security
 from app.models import AiAccessPatch, NodeCreate, NodeTestRequest, NodeUpdate
@@ -24,6 +29,78 @@ def _schedule_memory_sync() -> None:
         pass
 
 router = APIRouter(prefix="/api/nodes", tags=["nodes"], dependencies=[Depends(security.require_web_auth)])
+
+class DeviceMapUpdate(BaseModel):
+    ip: str
+    port: int = 22
+    hostname: str = ""
+
+
+def _read_device_map() -> dict:
+    p = app_config.DATA_DIR / "device-map.json"
+    if not p.exists():
+        return {"updated_at": "", "devices": {}}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data.setdefault("devices", {})
+            return data
+    except Exception:
+        pass
+    return {"updated_at": "", "devices": {}}
+
+
+@router.get("/device-map")
+async def get_device_map() -> dict:
+    return _read_device_map()
+
+
+@router.put("/device-map/{device_key}")
+async def update_device_map(device_key: str, body: DeviceMapUpdate) -> dict:
+    key = device_key.strip()
+    if not key or "/" in key or ".." in key:
+        raise HTTPException(status_code=400, detail="无效的设备标识")
+    ip_str = body.ip.strip()
+    try:
+        ipaddress.ip_address(ip_str)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"无效的 IP 地址: {ip_str}")
+    if not (1 <= body.port <= 65535):
+        raise HTTPException(status_code=400, detail="端口范围须为 1-65535")
+
+    data = _read_device_map()
+    devices = data.setdefault("devices", {})
+    prev = devices.get(key) if isinstance(devices.get(key), dict) else {}
+    old_ip = prev.get("ip", "")
+    ts_str = time.strftime("%Y-%m-%d %H:%M:%S")
+
+    services = dict(prev.get("services") or {})
+    if key == "ipad":
+        services = {
+            "llm": f"http://{ip_str}:11434/",
+            "whisper": f"http://{ip_str}:11435/",
+            "health": f"http://{ip_str}:11436/",
+            "picoclaw": f"http://{ip_str}:18800/",
+        }
+    elif old_ip and old_ip != ip_str and services:
+        services = {k: str(v).replace(old_ip, ip_str) for k, v in services.items()}
+
+    entry = {
+        **prev,
+        "hostname": body.hostname.strip() or prev.get("hostname") or key,
+        "ip": ip_str,
+        "port": body.port,
+        "updated_at": ts_str,
+        "services": services,
+    }
+    devices[key] = entry
+    data["updated_at"] = ts_str
+
+    p = app_config.DATA_DIR / "device-map.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"ok": True, "key": key, "device": entry, "updated_at": ts_str}
+
 
 
 @router.get("")
