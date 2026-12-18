@@ -285,7 +285,12 @@ def test_rest_api_files_pin_and_mcp_server(isolated_env):
         )
         assert r_tools.status_code == 200
         tool_names = {t["name"] for t in r_tools.json()["result"]["tools"]}
-        assert len(tool_names) >= 17
+        assert {
+            "ipad_status", "ipad_set_ip", "ipad_exec", "ipad_service", "ipad_chat",
+            "list_video_platforms", "list_publish_tasks", "get_publish_progress",
+            "get_publish_history", "check_video_duplicate", "publish_video",
+            "batch_publish_videos", "retry_publish_task",
+        } <= tool_names
         assert {"list_storage_nodes", "write_file_text", "find_duplicate_files", "batch_move_files"} <= tool_names
 
         # MCP write_file_text x2 identical files -> find_duplicate_files -> batch_move_files -> delete_path
@@ -431,7 +436,7 @@ def test_rest_api_files_pin_and_mcp_server(isolated_env):
         assert r_health.status_code == 200
         health = r_health.json()
         assert health["ok"] is True
-        assert health["tool_count"] == 28
+        assert health["tool_count"] == len(tool_names)
         assert health["token_configured"] is True
         assert health["client_count"] == 1
 
