@@ -87,17 +87,16 @@ def test_wrong_youtube_channel_never_uploads(env,monkeypatch):
 
 def test_browser_socket(env):
     import asyncio
-    import hashlib
     import time
     from types import SimpleNamespace
     client,other,b=env
-    worker.write(p.ROOT/'status.json',dict(at=time.time(),jobs=[],connected=True))
+    worker.write(p.ROOT/'status.json',dict(at=time.time(),jobs=[],connected=True,used=10))
     data=b'streaming-test'
     async def stream():
         yield data
     async def run():
         request=SimpleNamespace(headers={'content-length':str(len(data)),
-            'x-publish-options':json.dumps(dict(sha=hashlib.sha256(data).hexdigest()))},stream=stream)
+            'x-publish-options':'{}'},stream=stream)
         task=asyncio.create_task(p.local(request,'test.mp4'))
         for _ in range(100):
             await asyncio.sleep(.01)
@@ -105,6 +104,7 @@ def test_browser_socket(env):
                 break
         path=next(p.ROOT.glob('*.job'))
         job=worker.read(path)
+        assert 'sha' not in job
         received=[]
         await asyncio.to_thread(worker.pump,path,job,received.append)
         assert b''.join(received)==data

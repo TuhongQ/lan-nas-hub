@@ -50,6 +50,7 @@ def overview():
         a.update(used=stats.get('used',0),configured=stats.get('configured',False))
         if a['id']==reg.DEFAULT:
             a.update(used=result.get('used',0),configured=result.get('connected',True))
+    result['manual_cap']=None
     result['accounts']=list(accounts.values())
     for job in result['jobs']:
         job.setdefault('account',job.get('targets',[reg.DEFAULT])[0])
@@ -157,21 +158,22 @@ async def local(request: Request,name: str,title: str='',description: str=''):
     try:
         opts=json.loads(unquote(request.headers.get('x-publish-options','{}')))
         video=Video(node_id='',path=Path(name).name,title=opts.get('title',title),
-                    description=opts.get('description',description),targets=opts.get('targets',[reg.DEFAULT]),bili=opts.get('bili'))
+                    description=opts.get('description',description),targets=opts.get('targets',[reg.DEFAULT]))
     except (AttributeError,ValueError):
         raise HTTPException(400,'投稿参数不正确')
     job=make(video,
              int(request.headers.get('content-length','0')))
-    accounts=validate(job)
-    sha=opts.get('sha','')
-    if len(video.targets)!=1 or not isinstance(sha,str) or not re.fullmatch('[0-9a-f]{64}',sha):
-        raise HTTPException(400,'本地直传需要一个账号和文件校验值')
+    validate(job)
+    if len(video.targets)!=1:
+        raise HTTPException(400,'本地直传每次请选择一个频道')
     target=video.targets[0]
     status=overview()
-    if (not status['online'] or (status.get('busy') and not any(j.get('transfer')=='browser' and j['state']=='processing' for j in status['jobs'])) or accounts[target]['used']>=accounts[target]['cap']
+    if target==reg.DEFAULT and status.get('limit'):
+        raise HTTPException(409,'YouTube 已限制上传，恢复后请重新选择文件')
+    if (not status['online'] or (status.get('busy') and not any(j.get('transfer')=='browser' and j['state']=='processing' for j in status['jobs']))
             or any(j.get('transfer')=='browser' and j['state'] in ('queued','checking','uploading') for j in status['jobs'])):
-        raise HTTPException(409,'上传通道繁忙或已达限额，请稍后重试，或从存储节点选择文件排队')
-    job.update(account=target,platform='youtube',state='queued',transfer='browser',sha=sha)
+        raise HTTPException(409,'上传通道繁忙或离线，请稍后重试，或从存储节点选择文件排队')
+    job.update(account=target,platform='youtube',state='queued',transfer='browser')
     sock=ROOT/(job['id']+'.sock')
     path=ROOT/(job['id']+('.job' if target==reg.DEFAULT else '.task'))
     connected=asyncio.get_running_loop().create_future()

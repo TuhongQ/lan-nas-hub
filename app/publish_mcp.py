@@ -7,7 +7,7 @@ def register(server, check, audit):
     async def list_video_platforms() -> dict:
         """查询发布平台、账号及每日额度。"""
         data=p.overview()
-        return dict(platform='YouTube',privacy='unlisted',cap=10,platforms=['youtube'],accounts=data.get('accounts',[]),
+        return dict(platform='YouTube',privacy='unlisted',manual_cap=None,automatic_cap=10,platforms=['youtube'],accounts=data.get('accounts',[]),
                     **{k:data.get(k) for k in ('online','used','limit','connected')})
 
     @server.tool()
@@ -27,7 +27,7 @@ def register(server, check, audit):
 
     @server.tool()
     async def check_video_duplicate(sha256:str,account_id:str='') -> list[dict]:
-        """按 SHA-256 查找重复成片。"""
+        """仅查找已有 SHA-256 的历史和自动任务。手动直传不计算哈希。"""
         return [x for x in p.overview()['jobs'] if x.get('sha')==sha256.lower() and (not account_id or x.get('account')==account_id)]
 
     @server.tool()

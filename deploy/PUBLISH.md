@@ -15,7 +15,7 @@ flock -n watch.lock python3 publisher.py --watch
 flock -n publish.lock python3 publisher.py
 ```
 
-工作目录须为私有队列目录。watch 每 5 秒更新猫盘状态，调度器与原队列共享锁及每日 10 部预算。出现 pause 或缺少 enabled 时不启动新投稿。网络结果不明的任务进入人工核对状态，先检查 YouTube Studio，避免重复上传。核验频道、可见性和处理状态后标记完成，保留原视频。
+工作目录须为私有队列目录。watch 每 5 秒更新猫盘状态，调度器与原队列共享进程锁。出现 pause 或缺少 enabled 时不启动新投稿。网络结果不明的任务进入人工核对状态，先检查 YouTube Studio，避免重复上传。核验频道、可见性和处理状态后标记完成，保留原视频。
 
 ## 验证
 
@@ -23,6 +23,6 @@ flock -n publish.lock python3 publisher.py
 
 ## YouTube 直传
 
-将 deploy/publisher.py、deploy/accounts_worker.py 和 app/publish_registry.py 一起放入宿主机私有队列目录。保留原 agent.py、凭据和计数文件。服务用户需能执行 docker exec lan-nas-hub python -m app.publish_source。旧版调度器不可混用。主账号与猫盘共享每天 10 部上限，新增账号独立计数。使用 python deploy/bind_publish.py youtube 绑定ID 凭据目录 绑定其他频道。
+将 deploy/publisher.py、deploy/accounts_worker.py 和 app/publish_registry.py 一起放入宿主机私有队列目录。保留原 agent.py、凭据和计数文件。服务用户需能执行 docker exec lan-nas-hub python -m app.publish_source。旧版调度器不可混用。仅猫盘自动队列执行每天 10 次的本地上限。手动发布不占用自动队列的次数，仍遵守 YouTube 返回的上传限制。使用 python deploy/bind_publish.py youtube 绑定ID 凭据目录 绑定其他频道。
 
-存储任务仅保存路径、大小、修改时间等信息。执行时先流式计算 SHA-256 去重，再次读取原片并经标准输入传给 youtubeuploader。上传完成前请保持源文件可访问。本地直传通过 Unix 套接字传输，浏览器需保持打开，通道忙时请稍后重试。反向代理需要关闭请求体落盘缓冲。两种方式均不写入视频副本。
+存储任务仅保存路径、大小、修改时间等信息。执行时从指定路径读取一次，直接流式送入 youtubeuploader。手动上传不计算内容哈希，不按内容去重。同一路径的在途任务仍防止重复提交。上传完成前请保持源文件可访问。本地直传通过 Unix 套接字传输，浏览器需保持打开，通道忙时请稍后重试。反向代理需要关闭请求体落盘缓冲。两种方式均不写入视频副本。

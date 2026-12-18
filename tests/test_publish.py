@@ -28,7 +28,7 @@ class PublishTest(unittest.TestCase):
     def test_upload(self):
         path='/api/publish/local?name=sample.mp4'
         self.assertEqual(self.client.post(path,content=b'abc',headers={'origin':'https://other.example'}).status_code,403)
-        self.assertEqual(self.client.post(path,content=b'abc').status_code,400)
+        self.assertEqual(self.client.post(path,content=b'abc').status_code,409)
         self.assertEqual(self.client.post(path+'.exe',content=b'abc').status_code,400)
         self.assertFalse(list(self.root.glob('*.mp4')))
 
@@ -56,9 +56,6 @@ def test_host_worker_guards(tmp_path, monkeypatch):
     worker.dispatch()  # Disabled. No host credentials or agent required.
     (tmp_path / 'enabled').touch()
     worker.write(tmp_path / 'daily-count.json', {worker.day(): 10})
-    worker.dispatch()
-    assert worker.read(path) == job
-    worker.write(tmp_path / 'daily-count.json', {})
     (tmp_path / 'limit').write_text(worker.day())
     worker.dispatch()
     assert worker.read(path) == job
@@ -84,13 +81,17 @@ def test_host_dispatch_receipt(tmp_path, monkeypatch):
     ]
     key = 'e' * 32
     (tmp_path / 'enabled').touch()
+    budget=tmp_path/'daily-count.json'
+    worker.write(budget,{worker.day():10})
+    agent.plan=[{'sha':hashlib.sha256(b'video').hexdigest()}]
     cached = tmp_path / (key + '.mp4')
     cached.write_bytes(b'video')
     path = tmp_path / (key + '.job')
     worker.write(path, dict(id=key, path='movie.mp4', state='queued', title='test',
                             description='', transfer='nas',size=5,sha=hashlib.sha256(b'video').hexdigest()))
 
-    monkeypatch.setattr(worker,'source',lambda *args:cached.open('rb'))
+    source=MagicMock(side_effect=lambda *args:cached.open('rb'))
+    monkeypatch.setattr(worker,'source',source)
     def uploader(args, **kwargs):
         assert args[args.index('-filename') + 1] == '-'
         assert args[args.index('-privacy') + 1] == 'unlisted'
@@ -105,5 +106,8 @@ def test_host_dispatch_receipt(tmp_path, monkeypatch):
         proc.assert_called_once()
     assert worker.read(path)['state'] == 'done'
     assert cached.read_bytes()==b'video'
-    agent.reserve.assert_called_once()
+    source.assert_called_once()
+    agent.reserve.assert_not_called()
+    assert worker.read(budget)=={worker.day():10}
+    assert 'sha' not in worker.read(path)
     agent.tunnel.terminate.assert_called_once()

@@ -1,6 +1,5 @@
 """Run inside the existing private youtube-nas-upload/queue on fnOS."""
 import datetime as dt
-import hashlib
 import socket
 from contextlib import contextmanager
 import json
@@ -72,8 +71,8 @@ def source(path,j):
                 reader.kill()
 
 
-def pump(path,j,send=None,update=None):
-    digest=hashlib.sha256()
+def pump(path,j,send,update=None):
+    """One pass. Keep only the last block until the source exits cleanly."""
     size=0
     last=start=time.monotonic()
     tail=b''
@@ -82,22 +81,21 @@ def pump(path,j,send=None,update=None):
             size+=len(chunk)
             if size>j['size']:
                 raise ValueError('source grew')
-            digest.update(chunk)
-            if send:
-                if tail:
-                    send(tail)
-                tail=chunk
-                now=time.monotonic()
-                if now-last>4:
-                    last=now
-                    update('uploading',percent=round((size-len(tail))*100/j['size'],1),
-                           speed=f'{size/(now-start)/1048576:.1f} MiB/s')
-    sha=digest.hexdigest()
-    if size!=j['size'] or j.get('sha',sha)!=sha:
-        raise ValueError('source changed')
-    if send:
-        send(tail)
-    return sha
+            if tail:
+                send(tail)
+            tail=chunk
+            now=time.monotonic()
+            if update and now-last>4:
+                last=now
+                update('uploading',percent=round((size-len(tail))*100/j['size'],1),
+                       speed=f'{size/(now-start)/1048576:.1f} MiB/s')
+    if size!=j['size']:
+        raise ValueError('source truncated')
+    send(tail)
+
+
+def platform_blocked(limit):
+    return limit.exists() and (limit.read_text().strip()>=day() or time.strftime('%H:%M')<'12:30')
 
 
 def snapshot():
@@ -119,7 +117,7 @@ def snapshot():
         f.seek(max(0,os.fstat(f.fileno()).st_size-16000))
         logs=[s for s in f.read().decode(errors='ignore').splitlines() if re.fullmatch(r'[0-9 :\-]+[a-zA-Z0-9 ;_\-]+',s)]
     write(root/'status.json',dict(at=time.time(),busy=busy(),account_stats=accounts.stats(root,day()),jobs=jobs,errors=errors,logs=logs[-8:],
-         used=read(P('daily-count.json'),{}).get(day(),0),limit=P('limit').read_text() if P('limit').exists() else '',
+         used=read(P('daily-count.json'),{}).get(day(),0),limit=P('limit').read_text() if platform_blocked(P('limit')) else '',
          connected=P('request.token').exists()))
 
 
@@ -143,12 +141,13 @@ def dispatch():
         primary=target=='primary'
         base=accounts.folder(target)
         limit=base/'limit'
-        if j['state'] in ('queued','checking') and (accounts.quota(account,day())>=account['cap'] or
-             (limit.exists() and (limit.read_text()>=day() or time.strftime('%H:%M')<'12:30'))):
+        if j['state'] in ('queued','checking') and platform_blocked(limit):
+            if browser:
+                write(path,dict(j,state='failed',error='YouTube 已限制上传，恢复后请重新选择文件'))
             continue
         if P('pause').exists() or not P('enabled').exists():
             return
-        import agent as a  # shares queue.lock, tunnel, channel and daily budget
+        import agent as a  # shares the transport and queue lock only
         key=path.stem
         if not re.fullmatch('[a-f0-9]{32}',key):
             return
@@ -177,32 +176,16 @@ def dispatch():
                 update('failed',error='授权频道不匹配')
                 return
             if not receipt.exists():
-                update('checking')
-                if not browser:
-                    update('checking',sha=pump(path,j))
-                if (primary and any(x['sha']==j['sha'] for x in a.plan)) or any(
-                    other.get('account','primary')==target and other.get('sha')==j['sha'] and other['state'] in ('processing','done','review','submitted')
-                    for other in (read(p) for p in files)):
-                    update('duplicate')
-                    return
                 if P('pause').exists() or not P('enabled').exists():
                     update('queued')
                     return
                 current=accounts.lookup(root).get(target)
-                if not current or not current['enabled'] or accounts.quota(current,day())>=current['cap']:
+                if not current or not current['enabled']:
                     update('queued')
                     return
                 if limit.exists():
                     limit.replace(base/'previous-limit')
-                if primary:
-                    if not a.reserve(0):
-                        update('queued')
-                        return
-                else:
-                    budget=base/'daily-count.json'
-                    counts=read(budget,{})
-                    counts[day()]=counts.get(day(),0)+1
-                    write(budget,counts)
+                j.pop('sha',None)  # An older worker may have pre-hashed this job.
                 update('uploading',percent=0,error='')
                 with log.open('wb') as out:
                     proc=subprocess.Popen([str(P('youtubeuploader').absolute()),'-filename','-','-privacy','unlisted',
@@ -222,7 +205,10 @@ def dispatch():
                 if not receipt.exists():
                     if b'uploadLimitExceeded' in log.read_bytes()[-8192:]:
                         limit.write_text(day())
-                        update('queued',error='平台限额，次日 12:30 后再试')
+                        if browser:
+                            update('failed',error='YouTube 已限制上传，恢复后请重新选择文件')
+                        else:
+                            update('queued',percent=0,speed='',error='YouTube 已限制上传，次日 12:30 后重试')
                         a.fault('YOUTUBE_LIMIT',0)
                     else:
                         update('review',error='结果不明，请在 YouTube Studio 核对')

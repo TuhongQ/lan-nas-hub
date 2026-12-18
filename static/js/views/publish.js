@@ -2,20 +2,10 @@ import {api} from '/static/js/api.js';
 import {esc,formatBytes,toast} from '/static/js/utils.js';
 import {names,logo,icon,dialog,picker} from './studio.js?v=4';
 
-const states={draft:'待确认',queued:'等待上传',checking:'校验中',uploading:'上传中',processing:'YouTube 处理中',done:'已完成',duplicate:'重复已跳过',failed:'失败',review:'需核对'};
+const states={draft:'待确认',queued:'等待上传',checking:'准备上传',uploading:'上传中',processing:'YouTube 处理中',done:'已完成',duplicate:'重复已跳过',failed:'失败',review:'需核对'};
 const group=j=>['uploading','checking','processing'].includes(j.state)?'active':j.state==='draft'?'action':['review','failed'].includes(j.state)?'error':j.state==='queued'?'waiting':'history';
 const filters={all:'全部',active:'进行中',action:'待操作',waiting:'等待中',history:'历史',error:'异常'};
 const mode=()=>'不公开 · 获得链接的人可看';
-async function digest(file,progress){
-  await import('/static/vendor/sha256/build/sha256.min.js');
-  const hash=window.sha256.create(),chunk=4194304;
-  for(let i=0;i<file.size;i+=chunk){
-    progress.textContent='本机校验 '+Math.floor(i*100/file.size)+'%';
-    hash.update(await file.slice(i,i+chunk).arrayBuffer());
-  }
-  progress.textContent='正在连接上传通道，请保持页面打开';
-  return hash.hex();
-}
 const rowName=f=>f.name||f.path.split('/').pop();
 
 export async function renderPublish(container,{params}){
@@ -28,7 +18,7 @@ export async function renderPublish(container,{params}){
       <div class="line"><h3><i>2</i>添加视频</h3><small id="count"></small></div>
       <div id="drop">
         <div class="line"><button class="btn" id="nas">${icon('folder')}从存储节点选择</button><button class="btn" id="localBtn">${icon('upload')}本地视频</button></div>
-        <small>存储节点可后台上传。本地视频可拖入，直传期间请保持页面打开。</small>
+        <small>直接从指定路径上传，保留原片。本地视频可拖入，直传期间请保持页面打开。</small>
         <input type="file" accept=".mp4,.mov,.mkv,.avi,.webm,.m4v" hidden multiple id="local">
       </div>
       <div id="clips"></div>
@@ -59,7 +49,6 @@ export async function renderPublish(container,{params}){
     if(!data.online)return '上传服务离线';
     if(!a?.enabled||!a.configured)return '频道未启用或未授权';
     if(id==='primary'&&data.limit)return 'YouTube 已限制上传，等待后台重试';
-    if(a.used>=a.cap)return '今日额度已用完，次日 00:00（北京时间）恢复';
     if(data.busy)return '上传通道正在使用或已暂停';
     return '';
   }
@@ -82,7 +71,7 @@ export async function renderPublish(container,{params}){
     const list=data.accounts.filter(a=>a.enabled&&a.configured);
     for(const id of selected)if(!list.some(a=>a.id===id))selected.delete(id);
     if(initial&&list.length){selected.add(list[0].id);initial=false}
-    q('platforms').innerHTML=list.map(a=>`<button class="platform" data-id="${a.id}">${logo('youtube')}<span><b>${esc(a.label)}</b><small>今日 ${a.used} / ${a.cap}</small></span><span class="mark"></span></button>`).join('')||'暂无可用频道';
+    q('platforms').innerHTML=list.map(a=>`<button class="platform" data-id="${a.id}">${logo('youtube')}<span><b>${esc(a.label)}</b><small>手动直传 · 不公开</small></span><span class="mark"></span></button>`).join('')||'暂无可用频道';
     choose();
   }
   q('platforms').onclick=e=>{
@@ -93,14 +82,13 @@ export async function renderPublish(container,{params}){
   };
   function manage(p='youtube',edit=null){
     const d=dialog(root,edit?'编辑频道':'账号管理',`
-      ${edit?'':data.accounts.map(a=>`<div class="line acct">${logo(a.platform)}<div class="growp"><b>${esc(a.label)}</b><small>${!a.enabled?'已停用':a.configured?'今日 '+a.used+' / '+a.cap:'等待绑定'} ${a.id!=='primary'?esc(a.id):''}</small></div><button class="btn" type="button" data-edit="${a.id}">编辑</button></div>`).join('')}
+      ${edit?'':data.accounts.map(a=>`<div class="line acct">${logo(a.platform)}<div class="growp"><b>${esc(a.label)}</b><small>${!a.enabled?'已停用':a.configured?'已授权':'等待绑定'} ${a.id!=='primary'?esc(a.id):''}</small></div><button class="btn" type="button" data-edit="${a.id}">编辑</button></div>`).join('')}
       <label>账号名称<input required name="label" maxlength="60" value="${esc(edit?.label)}" placeholder="例如：骑行日记"></label>
       <label>账号标识<input required name="identity" ${edit?'readonly':''} pattern="[A-Za-z0-9_.\\-]{1,128}" value="${esc(edit?.identity)}"></label>
-      <label>每日上限<input name="cap" type="number" min="1" max="10" ${edit?.id==='primary'?'readonly':''} value="${edit?.cap||10}"></label>
       <label class="check"><input type="checkbox" name="enabled" ${!edit||edit.enabled?'checked':''}>启用本中心的新任务</label>
       <small id="accountInfo"></small>
 `,edit?'保存修改':'添加账号',async f=>{
-      await api('/api/publish/accounts',{method:'POST',body:{...f,enabled:!!f.enabled,platform:f.platform||p,id:edit?.id}});
+      await api('/api/publish/accounts',{method:'POST',body:{...f,cap:edit?.cap||10,enabled:!!f.enabled,platform:f.platform||p,id:edit?.id}});
       await refresh();toast('账号已保存');
     });
     d.querySelector('#accountInfo').textContent='请填写 YouTube 频道 ID。新增账号需在飞牛绑定授权。';
@@ -135,7 +123,7 @@ export async function renderPublish(container,{params}){
     const targets=[...selected],box=q('clips');
     if(!items.length||!targets.length||busy)return;
     const waiting=targets.map(waitReason).find(Boolean);
-    confirmAction('核对发布任务',summary(targets)+(waiting?`<p>${esc(waiting)}。提交后自动排队。</p>`:'')+`<p>${items.length} 个视频 · ${items.length*targets.length} 项任务</p><small>保留原片，飞牛不保存视频副本。${items.some(f=>!f.node_id)?'本地直传时请保持页面打开。':'后台上传完成前请勿移动原片。'}</small><p class="transfer" aria-live="polite"></p>`,waiting?'确认排队':'确认上传',async d=>{
+    confirmAction('核对发布任务',summary(targets)+(waiting?`<p>${esc(waiting)}。提交后自动排队。</p>`:'')+`<p>${items.length} 个视频 · ${items.length*targets.length} 项任务</p><small>直接读取原片，不自动去重。${items.some(f=>!f.node_id)?'本地直传时请保持页面打开。':'后台上传完成前请勿移动原片。'}</small><p class="transfer" aria-live="polite"></p>`,waiting?'确认排队':'确认上传',async d=>{
       busy=true;root.dataset.uploading='1';
       try{
         for(const [i,f] of items.entries()){
@@ -145,11 +133,11 @@ export async function renderPublish(container,{params}){
           const title=row.querySelector('input').value,description=row.querySelector('textarea').value;
           if(f.node_id)await api('/api/publish/nas',{method:'POST',body:{...f,title,description,targets}});
           else {
-            const sha=await digest(f,progress);
+            progress.textContent='正在连接上传通道，请保持页面打开';
             for(const id of targets)await new Promise((ok,no)=>{
             const x=new XMLHttpRequest();
             x.open('POST','/api/publish/local?'+new URLSearchParams({name:f.name}));
-            x.setRequestHeader('X-Publish-Options',encodeURIComponent(JSON.stringify({title,description,targets:[id],sha})));
+            x.setRequestHeader('X-Publish-Options',encodeURIComponent(JSON.stringify({title,description,targets:[id]})));
             x.upload.onprogress=p=>progress.textContent=note.textContent='直传中 '+Math.round(100*p.loaded/f.size)+'%';
             x.onerror=()=>no(Error('连接中断'));
             x.onload=()=>{
@@ -185,7 +173,7 @@ export async function renderPublish(container,{params}){
     q('jobs').innerHTML=list.slice(page*8,page*8+8).map(j=>{
       const link=(j.video?'https://youtu.be/'+encodeURIComponent(j.video):'');
       const status=group(j);
-      const reason=j.state==='queued'?waitReason(j.account||'primary'):'';
+      const reason=j.state!=='queued'?'':j.id.startsWith('cat-')&&data.used>=10?'猫盘自动任务今日已达 10 次':waitReason(j.account||'primary');
       const action=j.state==='draft'?'核对任务':j.state==='failed'&&j.transfer==='nas'?'重试':'';
       const progress=j.state==='uploading';
       return `<div class="job">${logo(j.platform)}
@@ -225,7 +213,7 @@ export async function renderPublish(container,{params}){
       if(signature!==sig){signature=sig;platforms()}
       q('health').textContent=data.online?'飞牛在线':'服务离线';
       q('health').classList.toggle('online',!!data.online);
-      q('budget').textContent='YouTube 主账号今日 '+(data.used||0)+' / 10'+(data.limit?' · 已触发限额':'');
+      q('budget').textContent=data.limit?'YouTube 已限制主频道上传 · 存储任务自动排队':'手动上传不限次数 · 猫盘自动任务今日 '+(data.used||0)+' / 10';
       jobs();
     }catch(err){q('health').textContent='连接失败';q('health').classList.remove('online');q('budget').textContent=err.message}
   }
