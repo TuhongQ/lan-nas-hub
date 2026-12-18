@@ -9,7 +9,7 @@ import { renderMemory } from "/static/js/views/memory.js";
 import { renderSync } from "/static/js/views/sync.js";
 import { renderNodes } from "/static/js/views/nodes.js";
 
-import {renderPublish} from "/static/js/views/publish.js";
+import {renderPublish} from "/static/js/views/publish.js?v=2";
 const views = {
   publish: renderPublish,
   dashboard: renderDashboard,

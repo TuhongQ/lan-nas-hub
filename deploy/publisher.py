@@ -7,6 +7,11 @@ from pathlib import Path as P
 import re
 import subprocess
 import sys
+
+if __package__:
+    from . import accounts_worker as accounts, bilibili_publish as bili
+else:
+    import accounts_worker as accounts, bilibili_publish as bili
 import time
 
 root=P('/vol1/.hub-publish')
@@ -51,19 +56,27 @@ def snapshot():
     with open('run.log','rb') as f:
         f.seek(max(0,os.fstat(f.fileno()).st_size-16000))
         logs=[s for s in f.read().decode(errors='ignore').splitlines() if re.fullmatch(r'[0-9 :\-]+[a-zA-Z0-9 ;_\-]+',s)]
-    write(root/'status.json',dict(at=time.time(),jobs=jobs,errors=errors,logs=logs[-8:],
+    write(root/'status.json',dict(at=time.time(),account_stats=accounts.stats(root,day()),jobs=jobs,errors=errors,logs=logs[-8:],
          used=read(P('daily-count.json'),{}).get(day(),0),limit=P('limit').read_text() if P('limit').exists() else '',
          connected=P('request.token').exists()))
 
 
 def dispatch():
-    files=sorted(root.glob('*.job'),key=lambda p:p.stat().st_mtime)
+    files=sorted([*root.glob('*.job'),*root.glob('*.task')],key=lambda p:p.stat().st_mtime)
+    registry=accounts.lookup(root)
     for path in files:
         j=read(path)
-        if j['state'] not in ('queued','processing','uploading','checking') or j.get('retry',0)>time.time():
+        if j['state'] not in ('queued','processing','uploading','checking','submitting') or j.get('retry',0)>time.time():
             continue
-        if j['state'] in ('queued','checking') and (read(P('daily-count.json'),{}).get(day(),0)>=10 or
-             (P('limit').exists() and (P('limit').read_text()>=day() or time.strftime('%H:%M')<'12:30'))):
+        target=j.get('account','primary')
+        account=registry.get(target)
+        if not account or not account['enabled'] or account['platform']!=j.get('platform','youtube'):
+            continue
+        primary=target=='primary'
+        base=accounts.folder(target)
+        limit=base/'limit'
+        if j['state'] in ('queued','checking') and (accounts.quota(account,day())>=account['cap'] or
+             (limit.exists() and (limit.read_text()>=day() or time.strftime('%H:%M')<'12:30'))):
             continue
         if P('pause').exists() or not P('enabled').exists():
             return
@@ -71,25 +84,42 @@ def dispatch():
         key=path.stem
         if not re.fullmatch('[a-f0-9]{32}',key):
             return
-        source=root/(key+P(j['path']).suffix.lower())
-        receipt=P(key+'.json')
+        source=(root/(key+P(j['path']).suffix.lower())).absolute()
+        receipt=P(key+'.json').resolve()
         log=P(key+'.log')
         def update(state,**kw):
             j.update(state=state,**kw)
             write(path,j)
         try:
-            if j['state']=='uploading' and not receipt.exists():
+            if j['state'] in ('submitting','uploading') and not receipt.exists():
                 update('review',error='上传中断，需在 YouTube Studio 核对')
                 return
-            a.start()
-            a.refresh()
-            assert a.api('channels?part=id&mine=true')['items'][0]['id']==a.channel
+            if not primary and not accounts.configured(account):
+                update('failed',error='请先绑定授权')
+                return
+            is_bili=account['platform']=='bilibili'
+            if is_bili and receipt.exists():
+                update('submitted',resource=read(receipt)['resource_id'],percent=100)
+                return
+            if not is_bili:
+                a.start()
+                if primary:
+                    a.refresh()
+                else:
+                    accounts.refresh_youtube(a,base)
+                channel=a.channel if primary else account['identity']
+                def api(path):
+                    return accounts.youtube_api(a,base,path)
+                channels=api('channels?part=id&mine=true')['items']
+                if len(channels)!=1 or channels[0]['id']!=channel:
+                    update('failed',error='授权频道不匹配')
+                    return
             if not receipt.exists():
                 update('checking')
                 with source.open('rb') as f:
                     assert hashlib.file_digest(f,'sha256').hexdigest()==j['sha']
-                if any(x['sha']==j['sha'] for x in a.plan) or any(
-                    other.get('sha')==j['sha'] and other['state'] in ('processing','done','review')
+                if (primary and any(x['sha']==j['sha'] for x in a.plan)) or any(
+                    other.get('account','primary')==target and other.get('sha')==j['sha'] and other['state'] in ('processing','done','review','submitted')
                     for other in (read(p) for p in files)):
                     update('duplicate')
                     source.unlink(missing_ok=True)
@@ -97,23 +127,43 @@ def dispatch():
                 if P('pause').exists() or not P('enabled').exists():
                     update('queued')
                     return
-                if P('limit').exists():
-                    P('limit').replace('previous-limit')
-                if not a.reserve(0):
+                current=accounts.lookup(root).get(target)
+                if not current or not current['enabled'] or accounts.quota(current,day())>=current['cap']:
                     update('queued')
                     return
+                if limit.exists():
+                    limit.replace(base/'previous-limit')
+                if primary:
+                    if not a.reserve(0):
+                        update('queued')
+                        return
+                else:
+                    budget=base/'daily-count.json'
+                    counts=read(budget,{})
+                    counts[day()]=counts.get(day(),0)+1
+                    write(budget,counts)
                 update('uploading',percent=0,error='')
+                if is_bili:
+                    cover=j['bili']['cover']
+                    if not re.fullmatch('[a-f0-9]{32}',cover):
+                        raise ValueError('cover')
+                    resource=bili.submit(account,read(base/'bilibili.json'),source,
+                                         root/(cover+'.cover'),j,update)
+                    write(receipt,dict(resource_id=resource))
+                    update('submitted',resource=resource,percent=100,error='')
+                    source.unlink(missing_ok=True)
+                    return
                 with log.open('wb') as out:
-                    proc=subprocess.Popen(['./youtubeuploader','-filename',str(source),'-privacy','unlisted',
+                    proc=subprocess.Popen([str(P('youtubeuploader').absolute()),'-filename',str(source),'-privacy','unlisted',
                         '-notify=false','-title',j['title'],'-description',j['description'] or j['title'],
                         '-metaJSONout',str(receipt)],stdout=out,stderr=out,
-                        env=dict(os.environ,HTTPS_PROXY=a.proxy,https_proxy=a.proxy),pass_fds=(a.lock.fileno(),))
+                        cwd=base,env=dict(os.environ,HTTPS_PROXY=a.proxy,https_proxy=a.proxy),pass_fds=(a.lock.fileno(),))
                     while proc.poll() is None:
                         time.sleep(4)
                         update('uploading',**progress(log))
                 if not receipt.exists():
                     if b'uploadLimitExceeded' in log.read_bytes()[-8192:]:
-                        P('limit').write_text(day())
+                        limit.write_text(day())
                         update('queued',error='平台限额，次日 12:30 后再试')
                         a.fault('YOUTUBE_LIMIT',0)
                     else:
@@ -122,8 +172,8 @@ def dispatch():
                     return
             vid=read(receipt)['id']
             update('processing',video=vid,percent=100)
-            item=a.api('videos?part=status,snippet&id='+vid)['items'][0]
-            if item['snippet']['channelId']!=a.channel or item['status']['privacyStatus']!='unlisted' or item['status']['uploadStatus'] in ('failed','rejected','deleted'):
+            item=api('videos?part=status,snippet&id='+vid)['items'][0]
+            if item['snippet']['channelId']!=channel or item['status']['privacyStatus']!='unlisted' or item['status']['uploadStatus'] in ('failed','rejected','deleted'):
                 update('review',error='请核查频道、可见性或处理结果')
             elif item['status']['uploadStatus']=='processed':
                 update('done',error='')
@@ -131,6 +181,12 @@ def dispatch():
             else:
                 update('processing',retry=time.time()+120)
         except Exception as e:
+            if j['state']=='submitting':
+                update('review',error='投稿结果不明，请先核对创作中心')
+                return
+            if isinstance(e,bili.BiliError):
+                update('failed',error=str(e))
+                return
             kind=str(e) if str(e) in ('API_FAILED','AUTH_FAILED') else type(e).__name__
             a.fault(kind,0)
             state='processing' if receipt.exists() else ('review' if j['state']=='uploading' else 'failed' if isinstance(e,(AssertionError,FileNotFoundError)) else 'queued')

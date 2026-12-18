@@ -1,7 +1,7 @@
 import {api} from '/static/js/api.js';
 import {esc,formatBytes,toast} from '/static/js/utils.js';
 
-const labels={draft:'待确认',caching:'缓存中',queued:'等待上传',checking:'校验中',uploading:'上传中',processing:'平台处理中',done:'已完成',duplicate:'已跳过重复',failed:'失败',cached_error:'缓存失败',review:'需人工核对'};
+const labels={submitted:'已投稿 · 待平台审核',submitting:'正在投稿',draft:'待确认',caching:'缓存中',queued:'等待上传',checking:'校验中',uploading:'上传中',processing:'平台处理中',done:'已完成',duplicate:'已跳过重复',failed:'失败',cached_error:'缓存失败',review:'需人工核对'};
 export async function renderPublish(container,{navigate,params}){
   const files=params?.files||[];
   container.innerHTML=`
@@ -18,12 +18,22 @@ export async function renderPublish(container,{navigate,params}){
   <section id="pub">
     <div class="rowp"><h2 class="growp">视频发布中心</h2><button id="picknas" class="btn">从文件管理选择</button>
     <button id="pickpc" class="btn btn-primary">＋ 本地视频</button><input type="file" accept=".mp4,.mov,.mkv,.webm,.avi,.m4v" multiple hidden id="local"></div>
-    <div class="card"><div class="rowp"><strong class="growp">YouTube　·　阿Q日記_JournalTV</strong><span id="health">正在连接…</span></div>
-    <p class="muted">不公开，有链接即可观看。新任务保留源文件，与猫盘共用每日 10 部额度。</p>
+    <div class="card"><div class="rowp"><strong class="growp">多平台发布　/　YouTube · Bilibili</strong><span id="health">正在连接…</span></div>
+    <p class="muted">YouTube 默认不公开，B 站投稿审核通过后可能公开。保留所有源文件。</p>
     <div id="summary"></div></div>
+    <details class="card" id="settings"><summary style="cursor:pointer"><strong>账号管理</strong>　<span class="muted" id="accountCount"></span></summary>
+    <div id="accounts"></div>
+    <form id="newaccount" class="rowp" style="margin-top:18px">
+      <select name="platform" aria-label="平台"><option value="youtube">YouTube</option><option value="bilibili">B 站</option></select>
+      <input required name="label" maxlength="60" placeholder="账号备注">
+      <input class="growp" required name="identity" placeholder="频道 ID 或 B 站 OpenID">
+      <label>每天 <input required type="number" name="cap" min="1" max="10" value="10" style="width:70px"> 部</label>
+      <button class="btn btn-primary">添加账号</button>
+    </form>
+    <p class="muted">添加后，按账号下方的绑定 ID 在飞牛配置授权。请勿在备注里填写密钥。停用仅暂停本中心的新投稿，不会终止在途上传或旧猫盘任务。</p></details>
     <div class="card" id="compose" hidden></div>
     <div class="card"><div class="rowp"><strong class="growp">发布队列</strong>
-    <select id="filter"><option value="">全部任务</option><option value="active">进行中</option><option value="draft">待确认</option><option value="queued">等待上传</option><option value="done">已完成</option><option value="error">异常</option></select></div>
+    <select id="filter"><option value="">全部任务</option><option value="active">进行中</option><option value="draft">待确认</option><option value="queued">等待上传</option><option value="submitted">已投稿</option><option value="done">已完成</option><option value="error">异常</option></select></div>
     <div id="jobs"></div></div>
     <details class="card"><summary>运行日志与异常</summary><pre id="events"></pre></details>
   </section>`;
@@ -35,28 +45,84 @@ export async function renderPublish(container,{navigate,params}){
     return {'X-Publish-Key':key};
   };
   const fail=e=>{key='';toast(e.message,'error')};
+  const network=a=>a.platform==='bilibili'?'B 站':'YouTube';
+  const lookup=id=>data?.accounts?.find(a=>a.id===id);
+  const accountName=id=>lookup(id)?network(lookup(id))+' · '+lookup(id).label:id;
+  const chosen=j=>(j.targets||[j.account||'primary']).map(accountName).join('、');
+  async function configure(form){
+    try{
+      await api('/api/publish/accounts',{method:'POST',headers:headers(),body:form});
+      await refresh();return true;
+    }catch(err){fail(err)}
+  }
+  q('newaccount').onsubmit=async e=>{
+    e.preventDefault();
+    const form=e.currentTarget;
+    if(await configure(Object.fromEntries(new FormData(form))))form.reset();
+  };
+  q('accounts').onclick=async e=>{
+    const a=lookup(e.target.dataset.id);
+    if(!a)return;
+    const {id,identity,platform,label,cap,enabled}=a;
+    const form={id,identity,platform,label,cap,enabled:!!enabled};
+    if(e.target.dataset.action==='toggle')form.enabled=!enabled;
+    else{
+      form.label=prompt('账号备注',label)?.trim();
+      if(!form.label)return;
+      if(id!=='primary'){
+        form.cap=Number(prompt('每日上限（1 至 10）',cap));
+        if(!Number.isInteger(form.cap)||form.cap<1||form.cap>10)return;
+      }
+    }
+    await configure(form);
+  };
   function compose(items){
     if(!items.length)return;
     const box=q('compose');
     box.hidden=false;
-    box.innerHTML='<strong>新建不公开视频</strong>'+items.map((f,i)=>`
+    box.innerHTML=`<strong>选择发布账号</strong>
+    <div class="rowp" style="margin:14px 0">${(data?.accounts||[]).map(a=>`<label><input type="checkbox" value="${esc(a.id)}" data-target ${a.enabled&&a.configured?(a.id==='primary'?'checked':''):'disabled'}> ${esc(accountName(a.id))} · ${!a.enabled?'停用':!a.configured?'待授权':a.platform==='youtube'?'不公开':'可能公开'}</label>`).join('')}</div>`+items.map((f,i)=>`
     <article><small>${esc(f.path||f.name)}</small><input style="width:100%" aria-label="视频标题" maxlength="100" value="${esc((f.name||f.path.split('/').pop()).replace(/\.[^.]+$/,'').slice(0,100))}">
-    <textarea style="width:100%;margin-top:8px" aria-label="视频简介" placeholder="视频简介（可选）"></textarea><small class="note"></small></article>`).join('')+
+    <textarea style="width:100%;margin-top:8px" aria-label="视频简介" placeholder="视频简介（可选）"></textarea><div class="bili" hidden>
+    <p><b>B 站投稿</b>　标题、简介留空时沿用上方内容</p>
+    <div class="rowp"><input class="growp" data-title maxlength="80" placeholder="B 站标题">
+    <input type="number" min="1" data-tid placeholder="分区 ID"><input data-tag placeholder="标签，英文逗号分隔"></div>
+    <textarea data-desc placeholder="B 站简介" style="width:100%"></textarea>
+    <label>封面（≤ 2 MB） <input type="file" data-cover accept="image/jpeg,image/png"></label>
+    <p><label><input type="checkbox" data-original> 我确认这是自制视频，允许在 B 站公开投稿</label></p></div>
+    <small class="note"></small></article>`).join('')+
     '<p class="muted">本地文件缓存完成前请保持页面打开。请只选择成片。</p><button class="btn btn-primary">确认加入队列</button>';
+    const selected=()=>Array.from(box.querySelectorAll('[data-target]:checked'),el=>el.value);
+    const hasBili=ids=>ids.some(id=>lookup(id)?.platform==='bilibili');
+    box.onchange=()=>box.querySelectorAll('.bili').forEach(el=>el.hidden=!hasBili(selected()));
     box.querySelector('button').onclick=async e=>{
       if(busy)return;
       busy=true;e.target.disabled=true;
       try{
+        const targets=selected();
+        if(!targets.length)throw Error('请选择已绑定的发布账号');
+        if(hasBili(targets)&&!confirm('本次包含 B 站公开投稿。确认发布到 '+targets.map(accountName).join('、')+'？'))return;
         const h=headers();
         for(const [i,f] of items.entries()){
           const row=box.querySelectorAll('article')[i],note=row.querySelector('.note');
           if(row.dataset.sent)continue;
           const title=row.querySelector('input').value,description=row.querySelector('textarea').value;
-          if(f.node_id)await api('/api/publish/nas',{method:'POST',headers:h,body:{...f,title,description}});
+          let bili=null;
+          if(hasBili(targets)){
+            const cover=row.querySelector('[data-cover]').files[0];
+            const original=row.querySelector('[data-original]').checked;
+            const tid=Number(row.querySelector('[data-tid]').value),tag=row.querySelector('[data-tag]').value.trim();
+            if(!cover||!original||!tid||!tag)throw Error('请补全 B 站分区、标签、封面及自制确认');
+            const r=await fetch('/api/publish/cover',{method:'POST',headers:h,body:cover});
+            if(!r.ok)throw Error('封面上传失败，请核对发布码和图片大小');
+            bili={original,tid,tag,cover:(await r.json()).id,title:row.querySelector('[data-title]').value||title,description:row.querySelector('[data-desc]').value||description};
+          }
+          if(f.node_id)await api('/api/publish/nas',{method:'POST',headers:h,body:{...f,title,description,targets,bili}});
           else await new Promise((ok,no)=>{
             const x=new XMLHttpRequest();
-            x.open('POST','/api/publish/local?'+new URLSearchParams({name:f.name,title,description}));
+            x.open('POST','/api/publish/local?'+new URLSearchParams({name:f.name}));
             x.setRequestHeader('X-Publish-Key',key);
+            x.setRequestHeader('X-Publish-Options',encodeURIComponent(JSON.stringify({title,description,targets,bili})));
             x.upload.onprogress=p=>note.textContent='传至飞牛 '+Math.round(100*p.loaded/f.size)+'%';
             x.onerror=()=>no(Error('连接中断'));
             x.onload=()=>x.status===200?ok():no(Error(x.status===403?'发布码错误':'缓存失败，请检查空间及文件'));
@@ -68,6 +134,8 @@ export async function renderPublish(container,{navigate,params}){
       }catch(err){fail(err)}finally{busy=false;e.target.disabled=false}
     };
   }
+  await refresh();
+  if(!root.isConnected)return;
   compose(files);
   q('picknas').onclick=()=>{if(!busy)navigate('files')};
   q('pickpc').onclick=()=>{if(!busy)q('local').click()};
@@ -75,14 +143,20 @@ export async function renderPublish(container,{navigate,params}){
   function draw(){
     if(!data)return;
     const {jobs,online,used,limit,logs,errors,connected}=data;
-    q('health').textContent=online?(connected?'飞牛在线 · 已配置授权':'缺少授权'):'飞牛服务离线';
-    q('summary').textContent='今日计数 '+used+' / 10　·　完成 '+jobs.filter(j=>j.state==='done').length+'　·　等待 '+jobs.filter(j=>j.state==='queued').length+(limit?'　·　'+limit+' 触发平台限额，次日 12:30 后重试':'');
+    q('accountCount').textContent=(data.accounts||[]).length+' 个账号';
+    q('accounts').innerHTML=(data.accounts||[]).map(a=>`<article class="rowp"><div class="growp"><strong>${esc(accountName(a.id))}</strong>
+        <small class="muted">${esc(a.identity)}　·　${a.configured?'已配置凭据':'等待绑定'}　·　今日 ${Number(a.used)} / ${Number(a.cap)}</small>
+        ${a.id!=='primary'?'绑定 ID　<code>'+esc(a.id)+'</code>':''}</div>
+        <button class="btn btn-sm" data-id="${esc(a.id)}">编辑</button>
+        <button class="btn btn-sm" data-action="toggle" data-id="${esc(a.id)}">${a.enabled?'停用':'启用'}</button></article>`).join('');
+    q('health').textContent=online?(connected?'飞牛在线 · 主账号已配置':'飞牛在线 · 主账号待绑定'):'飞牛服务离线';
+    q('summary').textContent='主账号今日计数 '+used+' / 10　·　完成 '+jobs.filter(j=>j.state==='done').length+'　·　等待 '+jobs.filter(j=>j.state==='queued').length+(limit?'　·　'+limit+' 触发平台限额，次日 12:30 后重试':'');
     q('events').textContent=[...(logs||[]),...errors.map(e=>e.time+' '+e.category+' #'+e.item),...jobs.filter(j=>j.error).map(j=>j.title+' '+j.error)].join('\n');
     const filter=q('filter').value,active=['uploading','caching','processing','checking'];
     const rank=j=>active.includes(j.state)?0:j.state==='draft'?1:j.state==='done'?3:2;
     q('jobs').innerHTML=jobs.filter(j=>!filter||filter===j.state||(filter==='active'&&active.includes(j.state))||(filter==='error'&&(j.error||j.state==='review'))).sort((a,b)=>rank(a)-rank(b)).map(j=>`
       <article class="rowp"><div class="growp"><b>${esc(j.title)}</b>
-      <small class="muted">${j.id.startsWith('cat-')?'猫盘 #'+esc(j.id.slice(4)):esc(j.path)}　·　${formatBytes(j.size)}</small>
+      <small>${esc(chosen(j))} ${j.resource?' · 稿件 '+esc(j.resource):''}</small><small class="muted">${j.id.startsWith('cat-')?'猫盘 #'+esc(j.id.slice(4)):esc(j.path)}　·　${formatBytes(j.size)}</small>
       ${j.state==='draft'?'<small>来源 '+esc(j.node)+' · 简介 '+esc(j.description)+'</small>':''}
       ${['uploading','caching'].includes(j.state)?`<progress max="100" value="${Number(j.percent||0)}"></progress><small>${Number(j.percent||0)}%　${esc(j.speed)}　${j.eta?'剩余 '+esc(j.eta):''}</small>`:''}
       ${j.error?'<small class="error-text">'+esc(j.error)+'</small>':''}</div>
@@ -93,7 +167,8 @@ export async function renderPublish(container,{navigate,params}){
   q('filter').onchange=draw;
   q('jobs').onclick=async e=>{
     const id=e.target.dataset.id;
-    if(!id||!confirm('确认将这部视频以不公开方式上传至 YouTube？'))return;
+    const task=data.jobs.find(j=>j.id===id);
+    if(!task||!confirm('确认投稿到 '+chosen(task)+(task.bili?'？包含可能公开的 B 站自制投稿。':'？YouTube 不公开。')))return;
     try{await api('/api/publish/'+id+'/approve',{method:'POST',headers:headers()});await refresh()}catch(err){fail(err)}
   };
   async function refresh(){
