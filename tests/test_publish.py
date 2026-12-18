@@ -28,33 +28,21 @@ class PublishTest(unittest.TestCase):
     def test_upload(self):
         path='/api/publish/local?name=sample.mp4'
         self.assertEqual(self.client.post(path,content=b'abc',headers={'origin':'https://other.example'}).status_code,403)
-        result=self.client.post(path,content=b'abc').json()
-        self.assertEqual(result['state'],'queued')
-        self.assertEqual(result['sha'],hashlib.sha256(b'abc').hexdigest())
-        self.assertEqual(self.client.post(path,content=b'abc').json()['state'],'duplicate')
+        self.assertEqual(self.client.post(path,content=b'abc').status_code,400)
         self.assertEqual(self.client.post(path+'.exe',content=b'abc').status_code,400)
-        self.assertEqual(len(list(self.root.glob('*.mp4'))),1)
-        self.assertEqual(self.client.post('/api/publish/'+result['id']+'/approve').status_code,409)
+        self.assertFalse(list(self.root.glob('*.mp4')))
 
     def test_nas(self):
         async def chunks(*args):
-            yield b'abc'
+            raise AssertionError('no reads on enqueue')
         async def run():
             with patch.object(p.storage,'stat_item',return_value=dict(size=3,is_dir=False)),patch.object(p.storage,'read_stream',chunks):
                 job=await p.draft(p.Video(node_id='node',path='dir/test.mp4'))
                 self.assertEqual(job['state'],'draft')
                 await p.approve(job['id'])
-                await asyncio.gather(*p.tasks)
+                self.assertFalse(list(self.root.glob("*.mp4")))
                 self.assertEqual(p.overview()['jobs'][0]['state'],'queued')
         asyncio.run(run())
-
-    def test_restart(self):
-        j=p.make(p.Video(node_id='',path='x.mov'),4)
-        j.update(state='caching')
-        p.save(j)
-        asyncio.run(p.recover())
-        self.assertEqual(p.overview()['jobs'][0]['state'],'cached_error')
-
 
 def test_host_worker_guards(tmp_path, monkeypatch):
     from deploy import publisher as worker
@@ -100,9 +88,11 @@ def test_host_dispatch_receipt(tmp_path, monkeypatch):
     cached.write_bytes(b'video')
     path = tmp_path / (key + '.job')
     worker.write(path, dict(id=key, path='movie.mp4', state='queued', title='test',
-                            description='', sha=hashlib.sha256(b'video').hexdigest()))
+                            description='', transfer='nas',size=5,sha=hashlib.sha256(b'video').hexdigest()))
 
+    monkeypatch.setattr(worker,'source',lambda *args:cached.open('rb'))
     def uploader(args, **kwargs):
+        assert args[args.index('-filename') + 1] == '-'
         assert args[args.index('-privacy') + 1] == 'unlisted'
         worker.write(Path(args[args.index('-metaJSONout') + 1]), {'id': 'test-id'})
         mock = MagicMock()
@@ -114,6 +104,6 @@ def test_host_dispatch_receipt(tmp_path, monkeypatch):
         worker.dispatch()
         proc.assert_called_once()
     assert worker.read(path)['state'] == 'done'
-    assert not cached.exists()
+    assert cached.read_bytes()==b'video'
     agent.reserve.assert_called_once()
     agent.tunnel.terminate.assert_called_once()

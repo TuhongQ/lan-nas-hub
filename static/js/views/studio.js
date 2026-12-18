@@ -1,14 +1,11 @@
 import {esc,formatBytes} from '/static/js/utils.js';
 import {api} from '/static/js/api.js';
 
-export const names={youtube:'YouTube','bilibili-web':'哔哩哔哩','douyin-web':'抖音','xiaohongshu-web':'小红书',bilibili:'哔哩哔哩 API'};
+export const names={youtube:'YouTube'};
 const logos={
  youtube:'<rect width="36" height="25" y="5.5" rx="7" fill="#f02"/><path fill="white" d="M14 12v12l11-6z"/>',
- 'bilibili-web':'<rect width="36" height="36" rx="10" fill="#fc6699"/><g fill="none" stroke="white" stroke-linecap="round" stroke-width="2.2"><rect x="6" y="11" width="24" height="17" rx="4"/><path d="M11 6l5 5m9-5-5 5m-7 7v4m10-4v4"/></g>',
- 'douyin-web':'<rect width="36" height="36" rx="10" fill="#101119"/>'+['#27f6ed','#fe315b','white'].map((c,i)=>`<path transform="translate(${[-1,1,0][i]} ${[-1,1,0][i]})" fill="${c}" d="M19 6h4q.8 6 6 6v4q-4 0-6-2v8a7.5 7.5 0 1 1-9-7.4v4.5a3.2 3.2 0 1 0 5 3z"/>`).join(''),
- 'xiaohongshu-web':'<rect width="36" height="36" rx="10" fill="#ff2442"/><text x="18" y="22" fill="white" font-size="10.6" font-weight="bold" text-anchor="middle">小红书</text>'
 };
-export const logo=p=>`<svg class="logo" width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">${logos[p==='bilibili'?'bilibili-web':p]||''}</svg>`;
+export const logo=p=>`<svg class="logo" width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">${logos[p]||''}</svg>`;
 const paths={folder:'M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z',upload:'M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',user:'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2',film:'M3 6q0-2 2-2h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2ZM10 9l5 3-5 3z',close:'M6 6l12 12M6 18 18 6',arrow:'M4 12h16m-6-6 6 6-6 6',check:'M5 12l5 5 9-10',back:'M20 12H4m6-6-6 6 6 6',refresh:'M20 11a8 8 0 1 0-1 5m1-12v7h-7'};
 export const icon=k=>`<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
 export function dialog(root,title,body,ok,onSubmit){

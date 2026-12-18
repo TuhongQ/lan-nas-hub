@@ -1,6 +1,8 @@
 """Run inside the existing private youtube-nas-upload/queue on fnOS."""
 import datetime as dt
 import hashlib
+import socket
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path as P
@@ -9,9 +11,9 @@ import subprocess
 import sys
 
 if __package__:
-    from . import accounts_worker as accounts, bilibili_publish as bili
+    from . import accounts_worker as accounts
 else:
-    import accounts_worker as accounts, bilibili_publish as bili
+    import accounts_worker as accounts
 import time
 
 root=P('/vol1/.hub-publish')
@@ -38,6 +40,66 @@ def progress(log):
     return dict(speed=speed.decode(),percent=float(pct),eta=eta.decode())
 
 
+def busy():
+    import fcntl
+    with open('queue.lock','a') as f:
+        try:
+            fcntl.flock(f,fcntl.LOCK_NB|fcntl.LOCK_EX)
+        except BlockingIOError:
+            return True
+    return P('pause').exists() or not P('enabled').exists()
+
+
+@contextmanager
+def source(path,j):
+    if j.get('transfer')=='browser':
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(120)
+            conn.connect(str(path.with_suffix('.sock')))
+            with conn.makefile('rb') as stream:
+                yield stream
+        return
+    if j.get('transfer')!='nas':
+        raise ValueError('旧任务请重新选择文件')
+    with subprocess.Popen(['/usr/bin/docker','exec','lan-nas-hub','python','-m',
+                           'app.publish_source',path.name],stdout=subprocess.PIPE) as reader:
+        try:
+            yield reader.stdout
+            if reader.wait()!=0:
+                raise IOError('source read failed')
+        finally:
+            if reader.poll() is None:
+                reader.kill()
+
+
+def pump(path,j,send=None,update=None):
+    digest=hashlib.sha256()
+    size=0
+    last=start=time.monotonic()
+    tail=b''
+    with source(path,j) as stream:
+        while chunk:=stream.read(1024*1024):
+            size+=len(chunk)
+            if size>j['size']:
+                raise ValueError('source grew')
+            digest.update(chunk)
+            if send:
+                if tail:
+                    send(tail)
+                tail=chunk
+                now=time.monotonic()
+                if now-last>4:
+                    last=now
+                    update('uploading',percent=round((size-len(tail))*100/j['size'],1),
+                           speed=f'{size/(now-start)/1048576:.1f} MiB/s')
+    sha=digest.hexdigest()
+    if size!=j['size'] or j.get('sha',sha)!=sha:
+        raise ValueError('source changed')
+    if send:
+        send(tail)
+    return sha
+
+
 def snapshot():
     jobs=[]
     for x in read(P('plan-fnos.json')):
@@ -56,13 +118,13 @@ def snapshot():
     with open('run.log','rb') as f:
         f.seek(max(0,os.fstat(f.fileno()).st_size-16000))
         logs=[s for s in f.read().decode(errors='ignore').splitlines() if re.fullmatch(r'[0-9 :\-]+[a-zA-Z0-9 ;_\-]+',s)]
-    write(root/'status.json',dict(at=time.time(),account_stats=accounts.stats(root,day()),jobs=jobs,errors=errors,logs=logs[-8:],
+    write(root/'status.json',dict(at=time.time(),busy=busy(),account_stats=accounts.stats(root,day()),jobs=jobs,errors=errors,logs=logs[-8:],
          used=read(P('daily-count.json'),{}).get(day(),0),limit=P('limit').read_text() if P('limit').exists() else '',
          connected=P('request.token').exists()))
 
 
 def dispatch():
-    files=sorted([*root.glob('*.job'),*root.glob('*.task')],key=lambda p:p.stat().st_mtime)
+    files=sorted([*root.glob('*.job'),*root.glob('*.task')],key=lambda p:(read(p).get('transfer')!='browser',p.stat().st_mtime))
     registry=accounts.lookup(root)
     for path in files:
         j=read(path)
@@ -72,7 +134,11 @@ def dispatch():
         account=registry.get(target)
         if not account or not account['enabled'] or account['platform']!=j.get('platform','youtube'):
             continue
-        if account['platform'] not in ('bilibili','youtube'):
+        if account['platform']!='youtube':
+            continue
+        browser=j.get('transfer')=='browser'
+        if browser and j['state'] in ('queued','checking') and not path.with_suffix('.sock').is_socket():
+            write(path,dict(j,state='failed',error='直传已断开，请重新选择文件'))
             continue
         primary=target=='primary'
         base=accounts.folder(target)
@@ -86,7 +152,6 @@ def dispatch():
         key=path.stem
         if not re.fullmatch('[a-f0-9]{32}',key):
             return
-        source=(root/(key+P(j['path']).suffix.lower())).absolute()
         receipt=P(key+'.json').resolve()
         log=P(key+'.log')
         def update(state,**kw):
@@ -99,32 +164,26 @@ def dispatch():
             if not primary and not accounts.configured(account):
                 update('failed',error='请先绑定授权')
                 return
-            is_bili=account['platform']=='bilibili'
-            if is_bili and receipt.exists():
-                update('submitted',resource=read(receipt)['resource_id'],percent=100)
+            a.start()
+            if primary:
+                a.refresh()
+            else:
+                accounts.refresh_youtube(a,base)
+            channel=a.channel if primary else account['identity']
+            def api(path):
+                return accounts.youtube_api(a,base,path)
+            channels=api('channels?part=id&mine=true')['items']
+            if len(channels)!=1 or channels[0]['id']!=channel:
+                update('failed',error='授权频道不匹配')
                 return
-            if not is_bili:
-                a.start()
-                if primary:
-                    a.refresh()
-                else:
-                    accounts.refresh_youtube(a,base)
-                channel=a.channel if primary else account['identity']
-                def api(path):
-                    return accounts.youtube_api(a,base,path)
-                channels=api('channels?part=id&mine=true')['items']
-                if len(channels)!=1 or channels[0]['id']!=channel:
-                    update('failed',error='授权频道不匹配')
-                    return
             if not receipt.exists():
                 update('checking')
-                with source.open('rb') as f:
-                    assert hashlib.file_digest(f,'sha256').hexdigest()==j['sha']
+                if not browser:
+                    update('checking',sha=pump(path,j))
                 if (primary and any(x['sha']==j['sha'] for x in a.plan)) or any(
                     other.get('account','primary')==target and other.get('sha')==j['sha'] and other['state'] in ('processing','done','review','submitted')
                     for other in (read(p) for p in files)):
                     update('duplicate')
-                    source.unlink(missing_ok=True)
                     return
                 if P('pause').exists() or not P('enabled').exists():
                     update('queued')
@@ -145,24 +204,21 @@ def dispatch():
                     counts[day()]=counts.get(day(),0)+1
                     write(budget,counts)
                 update('uploading',percent=0,error='')
-                if is_bili:
-                    cover=j['bili']['cover']
-                    if not re.fullmatch('[a-f0-9]{32}',cover):
-                        raise ValueError('cover')
-                    resource=bili.submit(account,read(base/'bilibili.json'),source,
-                                         root/(cover+'.cover'),j,update)
-                    write(receipt,dict(resource_id=resource))
-                    update('submitted',resource=resource,percent=100,error='')
-                    source.unlink(missing_ok=True)
-                    return
                 with log.open('wb') as out:
-                    proc=subprocess.Popen([str(P('youtubeuploader').absolute()),'-filename',str(source),'-privacy','unlisted',
+                    proc=subprocess.Popen([str(P('youtubeuploader').absolute()),'-filename','-','-privacy','unlisted',
                         '-notify=false','-title',j['title'],'-description',j['description'] or j['title'],
-                        '-metaJSONout',str(receipt)],stdout=out,stderr=out,
+                        '-metaJSONout',str(receipt)],stdin=subprocess.PIPE,stdout=out,stderr=out,
                         cwd=base,env=dict(os.environ,HTTPS_PROXY=a.proxy,https_proxy=a.proxy),pass_fds=(a.lock.fileno(),))
-                    while proc.poll() is None:
-                        time.sleep(4)
-                        update('uploading',**progress(log))
+                    try:
+                        pump(path,j,proc.stdin.write,update)
+                        proc.stdin.close()
+                        proc.wait()
+                    except BrokenPipeError:
+                        proc.wait()
+                    except BaseException:
+                        proc.kill()
+                        proc.wait()
+                        raise
                 if not receipt.exists():
                     if b'uploadLimitExceeded' in log.read_bytes()[-8192:]:
                         limit.write_text(day())
@@ -179,19 +235,12 @@ def dispatch():
                 update('review',error='请核查频道、可见性或处理结果')
             elif item['status']['uploadStatus']=='processed':
                 update('done',error='')
-                source.unlink(missing_ok=True)
             else:
                 update('processing',retry=time.time()+120)
         except Exception as e:
-            if j['state']=='submitting':
-                update('review',error='投稿结果不明，请先核对创作中心')
-                return
-            if isinstance(e,bili.BiliError):
-                update('failed',error=str(e))
-                return
             kind=str(e) if str(e) in ('API_FAILED','AUTH_FAILED') else type(e).__name__
             a.fault(kind,0)
-            state='processing' if receipt.exists() else ('review' if j['state']=='uploading' else 'failed' if isinstance(e,(AssertionError,FileNotFoundError)) else 'queued')
+            state='processing' if receipt.exists() else ('review' if j['state']=='uploading' else 'failed' if browser or isinstance(e,(ValueError,FileNotFoundError,OSError)) else 'queued')
             update(state,error=kind,retry=time.time()+1800)
         finally:
             if hasattr(a,'tunnel'):

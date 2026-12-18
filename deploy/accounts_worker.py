@@ -22,7 +22,7 @@ def folder(key):
 
 def configured(a):
     base=folder(a['id'])
-    names=['client_secrets.json','request.token'] if a['platform']=='youtube' else ['bilibili.json']
+    names=['client_secrets.json','request.token']
     return all((base/n).is_file() and (base/n).stat().st_size for n in names)
 
 
@@ -85,7 +85,7 @@ def bind(key,platform):
             raise ValueError('Missing YouTube OAuth fields')
         files={'client_secrets.json':client,'request.token':data['token']}
     else:
-        files={'bilibili.json':{k:data[k] for k in ('client_id','client_secret','access_token')}}
+        raise ValueError('Unsupported platform')
     for name,doc in files.items():
         tmp=base/(name+'.new')
         tmp.write_text(json.dumps(doc))
