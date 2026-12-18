@@ -7,7 +7,7 @@ def register(server, check, audit):
     async def list_video_platforms() -> dict:
         """查询发布平台、账号及每日额度。"""
         data=p.overview()
-        return dict(platform='YouTube',privacy='unlisted',cap=10,platforms=['youtube','bilibili'],accounts=data.get('accounts',[]),
+        return dict(platform='YouTube',privacy='unlisted',cap=10,platforms=['youtube','bilibili',*p.WEB],accounts=data.get('accounts',[]),
                     **{k:data.get(k) for k in ('online','used','limit','connected')})
 
     @server.tool()
@@ -23,7 +23,7 @@ def register(server, check, audit):
     @server.tool()
     async def get_publish_history() -> list[dict]:
         """查看已发布历史。"""
-        return [x for x in p.overview()['jobs'] if x['state'] in ('done','submitted')]
+        return [x for x in p.overview()['jobs'] if x['state'] in ('done','submitted','manual_done')]
 
     @server.tool()
     async def check_video_duplicate(sha256:str,account_id:str='') -> list[dict]:
@@ -32,7 +32,7 @@ def register(server, check, audit):
 
     @server.tool()
     async def publish_video(node_id:str,path:str,title:str='',description:str='',targets:list[str]|None=None,bili:dict|None=None) -> dict:
-        """创建投稿草稿，默认 YouTube 主账号。B站需要已上传封面及原创信息，须网页确认。"""
+        """创建投稿草稿，默认 YouTube 主账号。网页辅助账号只备料，需本人在创作中心投稿。B站 API 才需要封面 ID 和原创信息。"""
         node=check('publish_video',node_id,'read',path)
         result=await p.draft(p.Video(node_id=node_id,path=path,title=title,description=description,targets=targets or ['primary'],bili=bili))
         audit('publish_video',node,path,details=result['id'])

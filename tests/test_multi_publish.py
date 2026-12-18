@@ -139,3 +139,49 @@ def test_bili_receipt_is_not_youtube_and_no_repost(env,monkeypatch):
     assert job['state']=='submitted' and job['resource']=='resource'
     assert accounts.quota(reg.accounts(p.ROOT)[b],worker.day())==1
     assert not (p.ROOT.parent/'daily-count.json').exists()
+
+
+@pytest.mark.parametrize('platform',['bilibili-web','douyin-web','xiaohongshu-web'])
+def test_assisted_is_manual_and_media_scoped(env,platform,monkeypatch):
+    client,_,_=env
+    client.headers['x-publish-key']='test'
+    key=client.post('/api/publish/accounts',json=dict(platform=platform,identity='profile1',label='personal',cap=10)).json()['id']
+    def prepare(payload):
+        return client.post('/api/publish/local?name=one.mp4',content=payload,
+            headers={'x-publish-options':json.dumps(dict(targets=[key]))}).json()
+    job=prepare(b'first-video')
+    other=prepare(b'next-video')
+    assert job['state']=='assisted'
+    assert prepare(b'first-video')['state']=='duplicate'
+    agent=MagicMock()
+    monkeypatch.setitem(sys.modules,'agent',agent)
+    (p.ROOT.parent/'enabled').touch()
+    worker.dispatch()
+    agent.start.assert_not_called()
+    assert all(j['state'] in ('assisted','duplicate') for j in p.overview()['jobs'])
+    base='/api/publish/assist/'+job['id']
+    assert client.get(base+'/media').status_code==403
+    assert client.post(base).status_code==200
+    assert client.get(base+'/media',headers={'Range':'bytes=0-4'}).content==b'first'
+    assert client.get('/api/publish/assist/'+other['id']+'/media').status_code==403
+    assert client.get(base+'/media?download=true').headers['content-disposition'].startswith('attachment')
+    assert client.post(base+'/result',json={'action':'record','url':'https://bilibili.com.bad.example/a'}).status_code==400
+    assert client.post(base+'/result',json={'action':'record','url':'https://www.'+p.WEB[platform][0]+'/video/123'}).json()['state']=='manual_done'
+    assert not (p.ROOT/(job['id']+'.mp4')).exists()
+    assert client.get(base+'/media').status_code==409
+    assert client.post('/api/publish/assist/'+other['id']+'/result',json={'action':'cancel'}).json()['state']=='cancelled'
+    assert prepare(b'next-video')['state']=='assisted'
+
+
+def test_assist_shares_cache_without_changing_youtube(env):
+    client,_,_=env
+    client.headers['x-publish-key']='test'
+    key=reg.configure(p.ROOT,'bilibili-web','uid','label',10,True)
+    result=client.post('/api/publish/local?name=test.mp4',content=b'same source',
+        headers={'x-publish-options':json.dumps(dict(targets=[key,'primary']))})
+    assert result.status_code==200
+    jobs=p.overview()['jobs']
+    assert sorted(j['state'] for j in jobs)==['assisted','queued']
+    yt=next(j for j in jobs if j['account']=='primary')
+    assert client.post('/api/publish/assist/'+result.json()['id']+'/result',json={'action':'cancel'}).status_code==200
+    assert (p.ROOT/(yt['id']+'.mp4')).read_bytes()==b'same source'

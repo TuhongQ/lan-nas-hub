@@ -6,6 +6,8 @@ from urllib.parse import unquote
 from app import publish_registry as reg
 import hashlib
 import hmac
+from urllib.parse import urlsplit
+from fastapi.responses import FileResponse, JSONResponse
 import json
 import re
 import shutil
@@ -21,6 +23,11 @@ from app.services import storage
 
 ROOT = Path('/publish')
 router = APIRouter(prefix='/api/publish', dependencies=[Depends(security.require_web_auth)])
+WEB = {
+    'bilibili-web': ('bilibili.com','b23.tv'),
+    'douyin-web': ('douyin.com',),
+    'xiaohongshu-web': ('xiaohongshu.com','xhslink.com'),
+}
 tasks = set()
 slots = asyncio.Semaphore(2)
 
@@ -52,18 +59,23 @@ def overview():
     for a in accounts.values():
         stats=result.get('account_stats',{}).get(a['id'],{})
         a.update(used=stats.get('used',0),configured=stats.get('configured',False))
+        if a['platform'] in WEB:
+            a.update(configured=True,mode='assisted')
+            a['used']=sum(j.get('account')==a['id'] and j.get('state')=='manual_done'
+                          and time.strftime('%F',time.localtime(j.get('recorded',0)))==time.strftime('%F')
+                          for j in result['jobs'])
         if a['id']==reg.DEFAULT:
             a.update(used=result.get('used',0),configured=result.get('connected',True))
     result['accounts']=list(accounts.values())
     for job in result['jobs']:
         job.setdefault('account',job.get('targets',[reg.DEFAULT])[0])
-        job.setdefault('platform','youtube')
+        job.setdefault('platform',accounts.get(job['account'],{}).get('platform','youtube'))
     return result
 
 
 class Account(BaseModel):
     id: str | None = None
-    platform: Literal['youtube','bilibili']
+    platform: Literal['youtube','bilibili','bilibili-web','douyin-web','xiaohongshu-web']
     identity: str = Field(pattern=r'^[A-Za-z0-9_.-]{1,128}$')
     label: str = Field(min_length=1,max_length=60)
     cap: int = Field(ge=1,le=10)
@@ -187,13 +199,15 @@ async def cache(job, stream):
                 child=dict(job,id=uuid.uuid5(uuid.NAMESPACE_URL,group+key).hex if index else group,
                            group=group,targets=[key],account=key,platform=platform,
                            sha=sha,state='queued',percent=0)
+                if platform in WEB:
+                    child.update(state='assisted')
                 if platform=='bilibili':
                     child.update(title=job['bili']['title'],description=job['bili']['description'])
                 else:
                     child.pop('bili',None)
                 duplicate=next((j for j in existing if j.get('sha')==sha and
                     j['id']!=job['id'] and j.get('account',reg.DEFAULT)==key and
-                    j['state'] not in ('failed','duplicate','draft','cached_error')),None)
+                    j['state'] not in ('failed','duplicate','draft','cached_error','cancelled')),None)
                 if duplicate:
                     child.update(state='duplicate',video=duplicate.get('video'),same_as=duplicate['id'])
                 elif index:
@@ -288,3 +302,81 @@ async def recover():
                 (ROOT/(job['id']+Path(job['path']).suffix.lower())).unlink(missing_ok=True)
                 job.update(state='cached_error',error='请重新选择本地文件')
                 save(job)
+
+
+def assisted_job(key):
+    if not re.fullmatch('[a-f0-9]{32}', key):
+        raise HTTPException(404)
+    path = ROOT / (key + '.task')
+    if not path.is_file():
+        raise HTTPException(404)
+    job = json.loads(path.read_text())
+    if job['id'] != key or job['state'] != 'assisted' or job.get('platform') not in WEB:
+        raise HTTPException(409, '该任务不在待辅助投稿状态')
+    account = reg.accounts(ROOT).get(job['account'])
+    if not account or account['platform'] != job['platform']:
+        raise HTTPException(409, '账号不匹配')
+    cache_path = ROOT / (key + Path(job['path']).suffix.lower())
+    if cache_path.is_symlink() or not re.fullmatch(r'\.(mp4|mov|m4v|mkv|avi|webm)', cache_path.suffix):
+        raise HTTPException(400)
+    return job, account, cache_path
+
+
+def media_signature(key, expires):
+    secret = (ROOT/'access').read_bytes().strip()
+    if not secret:
+        raise HTTPException(503)
+    return hmac.new(secret, f'media:{key}:{expires}'.encode(), hashlib.sha256).hexdigest()
+
+
+@router.post('/assist/{key}', dependencies=[Depends(guard)])
+async def open_assistant(key: str, request: Request):
+    job, account, path = assisted_job(key)
+    if not account['enabled'] or not path.is_file():
+        raise HTTPException(409, '账号已停用或缓存不存在')
+    expiry = int(time.time()) + 3600
+    response = JSONResponse({'id': key, 'name': Path(job['path']).name})
+    response.set_cookie('publish_media', f'{expiry}.{media_signature(key,expiry)}',
+                        httponly=True, secure=request.url.scheme=='https', samesite='strict',
+                        path=f'/api/publish/assist/{key}/media', max_age=3600)
+    return response
+
+
+@router.get('/assist/{key}/media')
+async def assisted_media(key: str, request: Request, download: bool=False):
+    stamp, _, signature = request.cookies.get('publish_media','').partition('.')
+    if (not re.fullmatch('[0-9]{10}', stamp) or int(stamp)<=time.time()
+            or not hmac.compare_digest(media_signature(key,stamp),signature)):
+        raise HTTPException(403,'请重新打开辅助投稿')
+    job, account, path = assisted_job(key)
+    if not account['enabled'] or not path.is_file():
+        raise HTTPException(409)
+    return FileResponse(path,filename=Path(job['path']).name,
+                        content_disposition_type='attachment' if download else 'inline',
+                        headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',
+                                 'Cross-Origin-Resource-Policy':'same-origin'})
+
+
+class ManualResult(BaseModel):
+    action: Literal['record','cancel']
+    url: str = Field(default='',max_length=1024)
+
+
+@router.post('/assist/{key}/result', dependencies=[Depends(guard)])
+async def record_assisted(key: str, result: ManualResult):
+    job, account, path = assisted_job(key)
+    link = result.url.strip()
+    if result.action=='record' and link:
+        try:
+            u = urlsplit(link)
+            valid = (u.scheme=='https' and not u.username and not u.password and u.port in (None,443)
+                     and any(u.hostname==h or (u.hostname or '').endswith('.'+h) for h in WEB[job['platform']]))
+        except ValueError:
+            valid = False
+        if not valid or '\\' in link:
+            raise HTTPException(400,'仅接受所选平台的 HTTPS 作品链接')
+    job.update(state='manual_done' if result.action=='record' else 'cancelled',
+               recorded=int(time.time()),manual_url=link if result.action=='record' else '')
+    save(job)
+    path.unlink(missing_ok=True)
+    return job

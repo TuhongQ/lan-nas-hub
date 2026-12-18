@@ -72,6 +72,8 @@ def dispatch():
         account=registry.get(target)
         if not account or not account['enabled'] or account['platform']!=j.get('platform','youtube'):
             continue
+        if account['platform'] not in ('bilibili','youtube'):
+            continue
         primary=target=='primary'
         base=accounts.folder(target)
         limit=base/'limit'
