@@ -185,3 +185,14 @@ def test_assist_shares_cache_without_changing_youtube(env):
     yt=next(j for j in jobs if j['account']=='primary')
     assert client.post('/api/publish/assist/'+result.json()['id']+'/result',json={'action':'cancel'}).status_code==200
     assert (p.ROOT/(yt['id']+'.mp4')).read_bytes()==b'same source'
+
+
+def test_creator_shortcuts_ready_without_binding(env):
+    client,_,_=env
+    reg.initialize(p.ROOT)
+    rows=client.get('/api/publish').json()['accounts']
+    shortcuts=[a for a in rows if a['platform'] in p.WEB]
+    assert len(shortcuts)==3
+    assert all(a['enabled'] and a['configured'] and a['mode']=='assisted' for a in shortcuts)
+    assert set(a['platform'] for a in shortcuts)==set(p.WEB)
+    assert all(a['id']!='primary' for a in shortcuts)

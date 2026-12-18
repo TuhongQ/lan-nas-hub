@@ -2,6 +2,7 @@
 from contextlib import closing
 import sqlite3
 import uuid
+import hashlib
 
 DEFAULT = 'primary'
 
@@ -18,7 +19,12 @@ def initialize(root):
             UNIQUE(platform, identity))""")
         db.execute("INSERT OR IGNORE INTO accounts VALUES (?,?,?,?,?,1)",
                    (DEFAULT, 'youtube', 'UCGZpTATOMzOl5WvjUKeIVDg', '阿Q日記_JournalTV', 10))
-        db.execute("PRAGMA user_version=1")
+        for platform in ('bilibili-web','douyin-web','xiaohongshu-web'):
+            # Browser targets are placeholders, never authenticated API accounts.
+            key = hashlib.sha256(('browser:'+platform).encode()).hexdigest()[:32]
+            db.execute("INSERT OR IGNORE INTO accounts VALUES (?,?,?,?,?,1)",
+                       (key,platform,'browser','当前浏览器',10))
+        db.execute("PRAGMA user_version=2")
 
 
 def accounts(root):

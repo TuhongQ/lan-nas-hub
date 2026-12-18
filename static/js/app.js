@@ -9,7 +9,7 @@ import { renderMemory } from "/static/js/views/memory.js";
 import { renderSync } from "/static/js/views/sync.js";
 import { renderNodes } from "/static/js/views/nodes.js";
 
-import {renderPublish} from "/static/js/views/publish.js?v=assist1";
+import {renderPublish} from "/static/js/views/publish.js?v=studio4";
 const views = {
   publish: renderPublish,
   dashboard: renderDashboard,
@@ -30,6 +30,8 @@ const appState = {
 
 export function navigate(viewName, params = {}) {
   if (!views[viewName]) return;
+  if (document.querySelector('#pub[data-uploading]')) return toast('正在缓存视频，请稍候');
+  if (viewName==='publish' || location.hash==='#publish') history.replaceState(null,'',location.pathname+location.search+(viewName==='publish'?'#publish':''));
   appState.currentView = viewName;
   appState.viewParams = params;
   document.querySelectorAll("[data-view]").forEach((btn) => {
@@ -239,6 +241,7 @@ async function bootstrap() {
     return;
   }
   await loadSystemInfo();
+  if(location.hash==='#publish') return navigate('publish');
   await renderCurrentView();
 }
 

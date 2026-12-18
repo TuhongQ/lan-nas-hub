@@ -1,3 +1,4 @@
+import {dialog} from './studio.js?v=3';
 import {api} from '/static/js/api.js';
 import {esc,toast,formatBytes} from '/static/js/utils.js';
 
@@ -70,11 +71,13 @@ export async function showAssistant(box,job,account,headers,refresh,fail){
     catch{field.focus();field.select();toast(document.execCommand('copy')?'已复制':'请手动复制选中的文案')}
   });
   async function finish(action){
-    if(!confirm((action==='record'?'确认已在官方页面投稿？':'确认取消这条辅助任务？')+'将清理本任务缓存，保留源文件。'))return;
-    try{
-      await api(base+'/result',{method:'POST',headers:headers(),body:{action,url:q('[type=url]').value}});
-      close();await refresh();
-    }catch(e){fail(e)}
+    const record=action==='record';
+    dialog(box.closest('#pub'),record?'记录手动投稿':'取消辅助任务',
+      `<b>${esc(job.title)}</b><p>${record?'请确认你已在'+site+'提交视频，此操作只更新本地记录。':'这会取消本条辅助任务。'}将清理此任务的缓存并保留源文件。</p>`,
+      record?'确认已投稿':'确认取消',async()=>{
+        await api(base+'/result',{method:'POST',headers:headers(),body:{action,url:q('[type=url]').value}});
+        close();await refresh();
+      });
   }
   q('[data-record]').onclick=()=>finish('record');
   q('[data-cancel]').onclick=()=>finish('cancel');
