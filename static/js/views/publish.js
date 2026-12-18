@@ -54,12 +54,24 @@ export async function renderPublish(container,{params}){
     });
   }
   let initial=true;
+  function waitReason(id){
+    const a=account(id);
+    if(!data.online)return '上传服务离线';
+    if(!a?.enabled||!a.configured)return '频道未启用或未授权';
+    if(id==='primary'&&data.limit)return 'YouTube 已限制上传，等待后台重试';
+    if(a.used>=a.cap)return '今日额度已用完，次日 00:00（北京时间）恢复';
+    if(data.busy)return '上传通道正在使用或已暂停';
+    return '';
+  }
   function choose(){
     const total=items.length*selected.size;
     q('count').textContent=items.length?items.length+' 个视频':'';
-    q('next').disabled=busy||!total;
+    const reason=[...selected].map(waitReason).find(Boolean);
+    const local=items.some(f=>!f.node_id);
+    q('next').disabled=busy||!total||!!(local&&reason);
     q('next').innerHTML='核对发布 '+icon('arrow');
     q('explain').textContent=!selected.size?'请选择频道':!items.length?'请添加视频':total+' 项任务 · '+mode();
+    if(reason)q('explain').textContent=reason+(local?'。本地直传请稍后再试，或从存储节点选择文件排队。':'。存储节点视频可先排队。');
     q('platforms').querySelectorAll('button').forEach(b=>{
       const on=selected.has(b.dataset.id);
       b.setAttribute('aria-pressed',String(on));
@@ -122,7 +134,8 @@ export async function renderPublish(container,{params}){
   q('next').onclick=()=>{
     const targets=[...selected],box=q('clips');
     if(!items.length||!targets.length||busy)return;
-    confirmAction('核对发布任务',summary(targets)+`<p>${items.length} 个视频 · ${items.length*targets.length} 项任务</p><small>保留原片，飞牛不保存视频副本。${items.some(f=>!f.node_id)?'本地直传时请保持页面打开。':'后台上传完成前请勿移动原片。'}</small><p class="transfer" aria-live="polite"></p>`,'确认上传',async d=>{
+    const waiting=targets.map(waitReason).find(Boolean);
+    confirmAction('核对发布任务',summary(targets)+(waiting?`<p>${esc(waiting)}。提交后自动排队。</p>`:'')+`<p>${items.length} 个视频 · ${items.length*targets.length} 项任务</p><small>保留原片，飞牛不保存视频副本。${items.some(f=>!f.node_id)?'本地直传时请保持页面打开。':'后台上传完成前请勿移动原片。'}</small><p class="transfer" aria-live="polite"></p>`,waiting?'确认排队':'确认上传',async d=>{
       busy=true;root.dataset.uploading='1';
       try{
         for(const [i,f] of items.entries()){
@@ -152,7 +165,7 @@ export async function renderPublish(container,{params}){
         }
 
         items=[];box.replaceChildren();filter='all';page=0;q('search').value='';
-        await refresh();q('queue').scrollIntoView({behavior:'smooth'});toast('请在任务列表查看上传结果');
+        await refresh();q('queue').scrollIntoView({behavior:'smooth'});toast(waiting?'已加入队列，'+waiting:'请在任务列表查看上传结果');
       }finally{busy=false;delete root.dataset.uploading;choose()}
     });
   };
@@ -172,11 +185,13 @@ export async function renderPublish(container,{params}){
     q('jobs').innerHTML=list.slice(page*8,page*8+8).map(j=>{
       const link=(j.video?'https://youtu.be/'+encodeURIComponent(j.video):'');
       const status=group(j);
+      const reason=j.state==='queued'?waitReason(j.account||'primary'):'';
       const action=j.state==='draft'?'核对任务':j.state==='failed'&&j.transfer==='nas'?'重试':'';
       const progress=j.state==='uploading';
       return `<div class="job">${logo(j.platform)}
         <div class="growp"><b>${esc(j.title)}</b>
         <small>${esc(label(j))}　·　${formatBytes(j.size)} ${j.id.startsWith('cat-')?' · 猫盘 #'+esc(j.id.slice(4)):''}</small>
+        ${reason?`<small>${esc(reason)} · 已排队，无需重复提交</small>`:''}
         ${progress?`<progress max="100" value="${Number(j.percent||0)}"></progress><small>${Number(j.percent||0)}%　${esc(j.speed)}　${j.eta?'预计剩余 '+esc(j.eta):''}</small>`:''}
         ${j.error?'<small class="error-text">'+esc(j.error)+'</small>':''}
         ${j.resource?'<small>稿件 '+esc(j.resource)+'</small>':''}</div>
@@ -206,7 +221,7 @@ export async function renderPublish(container,{params}){
       const next=await api('/api/publish');
       if(ticket!==seq||!root.isConnected)return;
       data={...next,accounts:next.accounts||[]};
-      const sig=JSON.stringify(data.accounts);
+      const sig=JSON.stringify([data.accounts,data.busy,data.limit,data.online]);
       if(signature!==sig){signature=sig;platforms()}
       q('health').textContent=data.online?'飞牛在线':'服务离线';
       q('health').classList.toggle('online',!!data.online);
