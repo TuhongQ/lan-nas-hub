@@ -1,6 +1,6 @@
 import {api} from '/static/js/api.js';
 import {esc,formatBytes,toast} from '/static/js/utils.js';
-import {sites,showAssistant} from './assist.js?v=4';
+import {sites,showAssistant} from './assist.js?v=5';
 import {names,logo,icon,dialog,picker} from './studio.js?v=3';
 
 const states={assisted:'待辅助投稿',manual_done:'已手动投稿',cancelled:'已取消',submitted:'待平台审核',submitting:'正在投稿',draft:'待确认',caching:'缓存中',queued:'等待上传',checking:'校验中',uploading:'上传中',processing:'平台处理中',done:'已完成',duplicate:'重复已跳过',failed:'失败',cached_error:'缓存失败',review:'需核对'};
@@ -33,28 +33,20 @@ export async function renderPublish(container,{params}){
       <div id="jobs"></div><div class="line" id="pages"></div>
     </section></section>`;
   const root=container.querySelector('#pub'),q=id=>root.querySelector('#'+id);
-  let data={accounts:[],jobs:[]},items=[],key='',filter='all',page=0,busy=false,signature='',seq=0;
+  let data={accounts:[],jobs:[]},items=[],filter='all',page=0,busy=false,signature='',seq=0;
   const selected=new Set();
   const account=id=>data.accounts.find(a=>a.id===id);
   const title=id=>account(id)?names[account(id).platform]+' · '+account(id).label:id;
   const ids=j=>j.targets||[j.account||'primary'];
   const auto=targets=>targets.filter(id=>!sites[account(id)?.platform]);
-  const auth=()=>({'X-Publish-Key':key});
-  const fail=err=>{if(err.message.includes('发布码'))key='';toast(err.message,'error')};
+  const fail=err=>toast(err.message,'error');
   function confirmAction(label,summary,ok,fn){
-    return dialog(root,label,`<div class="summary">${summary}</div>
-      <label>发布码<input type="password" name="code" autocomplete="off" required placeholder="输入飞牛发布码"></label>
-      <details><summary>如何获取发布码？</summary><small>在已配置飞牛 SSH 的 Windows 电脑打开 PowerShell，执行以下命令后粘贴发布码。请勿分享。</small><pre>ssh fnos cat /vol1/.hub-publish/access | Set-Clipboard</pre></details>`,ok,async(values,d)=>{
-      key=values.code.trim();
+    return dialog(root,label,'<div class="summary">'+summary+'</div>',ok,async(_,d)=>{
       const cancel=d.querySelector('footer .btn:not(.btn-primary)'),x=d.querySelector('header button');
       cancel.disabled=x.disabled=true;d.oncancel=e=>e.preventDefault();
-      try{await fn(d)}catch(err){if(err.message.includes('发布码'))key='';throw err}
+      try{await fn(d)}
       finally{cancel.disabled=x.disabled=false;d.oncancel=null}
     });
-  }
-  function authorize(...args){
-    const d=confirmAction(...args);
-    d.querySelector('input').value=key;
   }
   function choose(){
     const list=data.accounts.filter(a=>selected.has(a.id));
@@ -108,13 +100,11 @@ export async function renderPublish(container,{params}){
       <label>每日上限<input name="cap" type="number" min="1" max="10" ${edit?.id==='primary'?'readonly':''} value="${edit?.cap||10}"></label>
       <label class="check"><input type="checkbox" name="enabled" ${!edit||edit.enabled?'checked':''}>启用本中心的新任务</label>
       <small id="accountInfo"></small>
-      <label>发布码<input type="password" name="code" required autocomplete="off"></label>`,edit?'保存修改':'添加账号',async f=>{
-      key=f.code.trim();delete f.code;
-      await api('/api/publish/accounts',{method:'POST',headers:auth(),body:{...f,enabled:!!f.enabled,platform:f.platform||p,id:edit?.id}});
+`,edit?'保存修改':'添加账号',async f=>{
+      await api('/api/publish/accounts',{method:'POST',body:{...f,enabled:!!f.enabled,platform:f.platform||p,id:edit?.id}});
       await refresh();toast('账号已保存');
     });
     const fields=d.querySelector('form').elements;
-    fields.code.value=key;
     fields.platform.onchange=()=>{
       const web=!!sites[fields.platform.value];
       fields.cap.parentElement.hidden=web;
@@ -157,10 +147,9 @@ export async function renderPublish(container,{params}){
   q('next').onclick=()=>{
     const targets=[...selected],box=q('clips'),manual=!auto(targets).length;
     if(!items.length||!targets.length||busy)return;
-    authorize(manual?'准备辅助投稿':'核对发布任务',summary(targets)+`<p>${items.length} 个视频 · ${items.length*targets.length} 项任务</p><small>${manual?'视频会先缓存到飞牛。你需要在官方创作中心完成投稿。':'自动上传账号将在后台执行。网页辅助账号只准备素材。'} 保留源文件。</small><p class="transfer" aria-live="polite"></p>`,manual?'确认备料':'确认加入队列',async d=>{
+    confirmAction(manual?'准备辅助投稿':'核对发布任务',summary(targets)+`<p>${items.length} 个视频 · ${items.length*targets.length} 项任务</p><small>${manual?'视频会先缓存到飞牛。你需要在官方创作中心完成投稿。':'自动上传账号将在后台执行。网页辅助账号只准备素材。'} 保留源文件。</small><p class="transfer" aria-live="polite"></p>`,manual?'确认备料':'确认加入队列',async d=>{
       busy=true;root.dataset.uploading='1';
       try{
-        const h=auth();
         for(const [i,f] of items.entries()){
           const row=box.querySelectorAll('article')[i],note=row.querySelector('.note');
           if(row.dataset.sent)continue;
@@ -172,19 +161,18 @@ export async function renderPublish(container,{params}){
             const original=row.querySelector('[data-original]').checked;
             const tid=Number(row.querySelector('[data-tid]').value),tag=row.querySelector('[data-tag]').value.trim();
             if(!cover||!original||!tid||!tag)throw Error('请补全 B 站分区、标签、封面及自制确认');
-            const r=await fetch('/api/publish/cover',{method:'POST',headers:h,body:cover});
-            if(!r.ok)throw Error('封面上传失败，请核对发布码和图片大小');
+            const r=await fetch('/api/publish/cover',{method:'POST',body:cover});
+            if(!r.ok)throw Error('封面上传失败，请检查图片格式和大小');
             bili={original,tid,tag,cover:(await r.json()).id,title:row.querySelector('[data-title]').value||title,description:row.querySelector('[data-desc]').value||description};
           }
-          if(f.node_id)await api('/api/publish/nas',{method:'POST',headers:h,body:{...f,title,description,targets,bili}});
+          if(f.node_id)await api('/api/publish/nas',{method:'POST',body:{...f,title,description,targets,bili}});
           else await new Promise((ok,no)=>{
             const x=new XMLHttpRequest();
             x.open('POST','/api/publish/local?'+new URLSearchParams({name:f.name}));
-            x.setRequestHeader('X-Publish-Key',key);
             x.setRequestHeader('X-Publish-Options',encodeURIComponent(JSON.stringify({title,description,targets,bili})));
             x.upload.onprogress=p=>progress.textContent=note.textContent='传至飞牛 '+Math.round(100*p.loaded/f.size)+'%';
             x.onerror=()=>no(Error('连接中断'));
-            x.onload=()=>x.status===200?ok():no(Error(x.status===403?'发布码错误':'缓存失败，请检查空间及文件'));
+            x.onload=()=>x.status===200?ok():no(Error('缓存失败，请检查空间及文件'));
             x.send(f);
           });
           row.dataset.sent='1';note.textContent='已提交';
@@ -235,11 +223,10 @@ export async function renderPublish(container,{params}){
     const info=`<b>${esc(j.title)}</b><p>${esc(j.path||j.id)}</p><p>${esc(j.description)}</p>`+summary(ids(j));
     if(detail)return dialog(root,'任务详情',info+`<p>${esc(states[j.state])} · ${formatBytes(j.size)}</p><small>${esc(j.error)}</small>`,'知道了',()=>{});
     if(j.state==='assisted'){
-      const open=()=>showAssistant(q('helper'),j,account(j.account),auth,refresh,fail);
-      if(!key)return authorize('打开辅助投稿',info,'查看素材',open);
+      const open=()=>showAssistant(q('helper'),j,account(j.account),refresh,fail);
       try{await open()}catch(err){fail(err)}
-    }else authorize('确认任务',info,'确认继续',async()=>{
-      await api('/api/publish/'+j.id+'/approve',{method:'POST',headers:auth()});await refresh();
+    }else confirmAction('确认任务',info,'确认继续',async()=>{
+      await api('/api/publish/'+j.id+'/approve',{method:'POST'});await refresh();
     });
   };
   q('logs').onclick=()=>dialog(root,'运行日志',`<pre>${esc([...(data.logs||[]),...(data.errors||[]).map(e=>e.time+' '+e.category+' #'+e.item),...data.jobs.filter(j=>j.error).map(j=>j.title+' '+j.error)].join('\n')||'暂无运行记录')}</pre>`,'确定',()=>{});

@@ -6,6 +6,7 @@ from urllib.parse import unquote
 from app import publish_registry as reg
 import hashlib
 import hmac
+import secrets
 from urllib.parse import urlsplit
 from fastapi.responses import FileResponse, JSONResponse
 import json
@@ -32,12 +33,17 @@ tasks = set()
 slots = asyncio.Semaphore(2)
 
 
+_MEDIA_SECRET = secrets.token_bytes(32)
+
+
 def guard(request: Request):
-    if not (ROOT/'access').is_file():
+    """Use the router's Hub session and reject cross-origin browser writes."""
+    origin = request.headers.get('origin')
+    if (request.headers.get('sec-fetch-site') in ('cross-site', 'same-site')
+            or origin and origin.rstrip('/') != str(request.base_url).rstrip('/')):
+        raise HTTPException(403, '请从 Hub 页面提交')
+    if not ROOT.is_dir():
         raise HTTPException(503, '未配置发布服务')
-    if not request.headers.get('x-publish-key') or not hmac.compare_digest(request.headers.get('x-publish-key','').encode(),
-                               (ROOT/'access').read_bytes().strip()):
-        raise HTTPException(403, '发布码不正确')
 
 
 def save(job):
@@ -290,7 +296,7 @@ async def approve(key:str):
 
 
 async def recover():
-    if not (ROOT/'access').is_file():
+    if not ROOT.is_dir():
         return
     reg.initialize(ROOT)
     for f in [*ROOT.glob('*.job'),*ROOT.glob('*.task')]:
@@ -323,10 +329,7 @@ def assisted_job(key):
 
 
 def media_signature(key, expires):
-    secret = (ROOT/'access').read_bytes().strip()
-    if not secret:
-        raise HTTPException(503)
-    return hmac.new(secret, f'media:{key}:{expires}'.encode(), hashlib.sha256).hexdigest()
+    return hmac.new(_MEDIA_SECRET, f'media:{key}:{expires}'.encode(), hashlib.sha256).hexdigest()
 
 
 @router.post('/assist/{key}', dependencies=[Depends(guard)])

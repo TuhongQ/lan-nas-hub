@@ -19,7 +19,6 @@ class PublishTest(unittest.TestCase):
         mock=patch.object(p,'ROOT',self.root)
         mock.start()
         self.addCleanup(mock.stop)
-        (self.root/'access').write_text('unit')
         (self.root/'status.json').write_text(json.dumps(dict(at=0,jobs=[])))
         app=FastAPI()
         app.include_router(p.router)
@@ -28,8 +27,7 @@ class PublishTest(unittest.TestCase):
 
     def test_upload(self):
         path='/api/publish/local?name=sample.mp4'
-        self.assertEqual(self.client.post(path,content=b'abc').status_code,403)
-        self.client.headers['x-publish-key']='unit'
+        self.assertEqual(self.client.post(path,content=b'abc',headers={'origin':'https://other.example'}).status_code,403)
         result=self.client.post(path,content=b'abc').json()
         self.assertEqual(result['state'],'queued')
         self.assertEqual(result['sha'],hashlib.sha256(b'abc').hexdigest())

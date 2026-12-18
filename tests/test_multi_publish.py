@@ -19,7 +19,6 @@ def env(tmp_path,monkeypatch):
     root.mkdir()
     monkeypatch.setattr(p,'ROOT',root)
     monkeypatch.setattr(worker,'root',root)
-    (root/'access').write_text('test')
     reg.initialize(root)
     other=reg.configure(root,'youtube','UC'+'x'*22,'other',2,True)
     b=reg.configure(root,'bilibili','owner','B',1,True)
@@ -35,8 +34,7 @@ def test_account_guard_and_immutable_identity(env):
     client,other,b=env
     data=dict(id=other,platform='youtube',identity='UC'+'x'*22,label='edited',cap=3,enabled=False)
     url='/api/publish/accounts'
-    assert client.post(url,json=data).status_code==403
-    client.headers['x-publish-key']='test'
+    assert client.post(url,json=data,headers={'sec-fetch-site':'cross-site'}).status_code==403
     assert client.post(url,json=data).status_code==200
     assert client.post(url,json=dict(data,identity='UC'+'y'*22)).status_code==409
     assert client.post(url,json=dict(data,id=None)).status_code==409
@@ -47,7 +45,6 @@ def test_account_guard_and_immutable_identity(env):
 
 def test_shared_cache_separate_receipts(env):
     client,other,b=env
-    client.headers['x-publish-key']='test'
     cover=client.post('/api/publish/cover',content=b'\xff\xd8\xfftest').json()['id']
     meta=dict(title='B',description='info',tag='test',tid=1,cover=cover,original=True)
     def post(opts):
@@ -95,7 +92,7 @@ def test_bili_upload_protocol(env,monkeypatch):
 
 def test_wrong_youtube_channel_never_uploads(env,monkeypatch):
     client,other,b=env
-    client.post('/api/publish/local?name=x.mp4',headers={'x-publish-key':'test',
+    client.post('/api/publish/local?name=x.mp4',headers={
         'x-publish-options':json.dumps(dict(targets=[other]))},content=b'video')
     (p.ROOT.parent/'enabled').touch()
     folder=accounts.folder(other)
@@ -116,7 +113,6 @@ def test_wrong_youtube_channel_never_uploads(env,monkeypatch):
 
 def test_bili_receipt_is_not_youtube_and_no_repost(env,monkeypatch):
     client,other,b=env
-    client.headers['x-publish-key']='test'
     cover=client.post('/api/publish/cover',content=b'\xff\xd8\xfftest').json()['id']
     meta=dict(title='B',description='info',tag='test',tid=1,cover=cover,original=True)
     result=client.post('/api/publish/local?name=one.mp4',content=b'payload',
@@ -144,7 +140,6 @@ def test_bili_receipt_is_not_youtube_and_no_repost(env,monkeypatch):
 @pytest.mark.parametrize('platform',['bilibili-web','douyin-web','xiaohongshu-web'])
 def test_assisted_is_manual_and_media_scoped(env,platform,monkeypatch):
     client,_,_=env
-    client.headers['x-publish-key']='test'
     key=client.post('/api/publish/accounts',json=dict(platform=platform,identity='profile1',label='personal',cap=10)).json()['id']
     def prepare(payload):
         return client.post('/api/publish/local?name=one.mp4',content=payload,
@@ -175,7 +170,6 @@ def test_assisted_is_manual_and_media_scoped(env,platform,monkeypatch):
 
 def test_assist_shares_cache_without_changing_youtube(env):
     client,_,_=env
-    client.headers['x-publish-key']='test'
     key=reg.configure(p.ROOT,'bilibili-web','uid','label',10,True)
     result=client.post('/api/publish/local?name=test.mp4',content=b'same source',
         headers={'x-publish-options':json.dumps(dict(targets=[key,'primary']))})

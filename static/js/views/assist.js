@@ -14,10 +14,10 @@ export function suggestions(title){
   return {title:clean,description:clean+' · 影像记录',tags:tags.length?tags:['生活记录']};
 }
 
-export async function showAssistant(box,job,account,headers,refresh,fail){
+export async function showAssistant(box,job,account,refresh,fail){
   const [site,url]=sites[job.platform];
   const base='/api/publish/assist/'+job.id;
-  const info=await api(base,{method:'POST',headers:headers()});
+  const info=await api(base,{method:'POST'});
   const text=suggestions(job.title);
   const tags=text.tags.map(x=>site==='B 站'?x:'#'+x).join(site==='B 站'?',':' ');
   const fields=[['标题',text.title],['简介',job.description||text.description],['标签',tags]];
@@ -75,7 +75,7 @@ export async function showAssistant(box,job,account,headers,refresh,fail){
     dialog(box.closest('#pub'),record?'记录手动投稿':'取消辅助任务',
       `<b>${esc(job.title)}</b><p>${record?'请确认你已在'+site+'提交视频，此操作只更新本地记录。':'这会取消本条辅助任务。'}将清理此任务的缓存并保留源文件。</p>`,
       record?'确认已投稿':'确认取消',async()=>{
-        await api(base+'/result',{method:'POST',headers:headers(),body:{action,url:q('[type=url]').value}});
+        await api(base+'/result',{method:'POST',body:{action,url:q('[type=url]').value}});
         close();await refresh();
       });
   }
